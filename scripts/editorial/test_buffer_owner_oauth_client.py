@@ -321,6 +321,68 @@ class BufferOwnerOAuthClientTests(unittest.TestCase):
                           unknown.exception.receipt), ("unknown", None, None))
 
     @patch("buffer_owner_oauth_client.subprocess.run")
+    def test_validated_quota_hold_survives_exit_one_consumes_context_and_never_retries(self, run):
+        run.return_value = completed(failure(
+            "preflight", "not_sent", "buffer_quota_unavailable",
+            failure_receipt=None, retry_after=None), returncode=1)
+        client = self.client()
+        with self.assertRaises(BufferOwnerOAuthError) as raised:
+            client.preflight(ORGANIZATION_ID, CHANNEL_ID)
+        self.assertEqual((raised.exception.outcome, raised.exception.code,
+                          raised.exception.receipt),
+                         ("not_sent", "buffer_quota_unavailable", None))
+        self.assertEqual((client.last_outcome, client.last_error_code, client.last_receipt,
+                          client.rate_limits, client.retry_after),
+                         ("not_sent", "buffer_quota_unavailable", None, [], None))
+        with self.assertRaises(BufferOwnerOAuthError):
+            client.preflight(ORGANIZATION_ID, CHANNEL_ID)
+        with self.assertRaises(BufferOwnerOAuthError):
+            client.set_call_context(copy.deepcopy(CONTEXT))
+        self.assertEqual(1, run.call_count)
+
+    @patch("buffer_owner_oauth_client.subprocess.run")
+    def test_quota_exit_one_requires_no_receipt_no_cost_state_and_exact_schema(self, run):
+        cases = []
+        with_receipt = failure(
+            "preflight", "not_sent", "buffer_quota_unavailable",
+            failure_receipt=receipt(
+                "preflight", calls={"graphql": 0, "oauthRefresh": 0, "total": 0}),
+            retry_after=None)
+        cases.append((with_receipt, 1))
+        with_rates = failure(
+            "preflight", "not_sent", "buffer_quota_unavailable",
+            failure_receipt=None, retry_after=None)
+        with_rates["rate_limits"] = limits()
+        cases.append((with_rates, 1))
+        with_retry = failure(
+            "preflight", "not_sent", "buffer_quota_unavailable",
+            failure_receipt=None, retry_after=1)
+        cases.append((with_retry, 1))
+        malformed = failure(
+            "preflight", "not_sent", "buffer_quota_unavailable",
+            failure_receipt=None, retry_after=None)
+        malformed["error"]["extra"] = True
+        cases.append((malformed, 1))
+        valid_wrong_exit = failure(
+            "preflight", "not_sent", "buffer_quota_unavailable",
+            failure_receipt=None, retry_after=None)
+        cases.append((valid_wrong_exit, 2))
+
+        for ordinal, (response, returncode) in enumerate(cases, 1):
+            with self.subTest(ordinal=ordinal):
+                context = {**CONTEXT, "ordinal": ordinal}
+                if response.get("receipt") is not None:
+                    response["receipt"]["operationId"] = operation_id("preflight", context)
+                run.return_value = completed(response, returncode=returncode)
+                client = self.client(context)
+                with self.assertRaises(BufferOwnerOAuthError) as raised:
+                    client.preflight(ORGANIZATION_ID, CHANNEL_ID)
+                self.assertEqual("unknown", raised.exception.outcome)
+                if response.get("receipt") is not None:
+                    self.assertEqual(response["receipt"], raised.exception.receipt)
+        self.assertEqual(len(cases), run.call_count)
+
+    @patch("buffer_owner_oauth_client.subprocess.run")
     def test_mutation_unknown_receipt_is_retained_and_not_replayed(self, run):
         unknown_receipt = receipt(
             "create_post", calls={"graphql": None, "oauthRefresh": None, "total": None}

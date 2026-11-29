@@ -23,6 +23,7 @@ _CONTEXT_FIELDS = {"jobId", "revision", "approvalRequestId", "phase", "ordinal"}
 _POST_FIELDS = {"id", "channelId", "channelService", "dueAt", "sentAt", "externalLink",
                 "isCustomScheduled", "shareMode", "status", "text", "assets", "metadata"}
 _POST_STATUSES = {"draft", "scheduled", "sending", "sent"}
+_EXIT_ONE_PRE_NETWORK_HOLDS = {"buffer_priority_work", "buffer_quota_unavailable"}
 _OWNER_ERRORS = {
     "buffer_action_rejected": "refused",
     "buffer_already_attempted": "already_attempted",
@@ -180,10 +181,13 @@ class BufferOwnerOAuthClient:
         except BufferOwnerOAuthError as error:
             if completed.returncode != 0:
                 # The fixed owner CLI intentionally exits 1 for every typed
-                # failure. Preserve only the strictly validated owner-priority
-                # pre-network hold; every other nonzero result remains unknown.
+                # failure. Preserve only the strictly validated pre-network
+                # holds with no receipt or cost state; every other nonzero
+                # result remains unknown.
                 if (completed.returncode == 1 and error.outcome == "not_sent"
-                        and error.code == "buffer_priority_work"):
+                        and error.code in _EXIT_ONE_PRE_NETWORK_HOLDS
+                        and error.receipt is None and self.last_receipt is None
+                        and self.rate_limits == [] and self.retry_after is None):
                     raise
                 raise BufferOwnerOAuthError("unknown", receipt=self.last_receipt) from None
             if error.outcome == "not_sent" and isinstance(error.code, str) and error.code.startswith("client_"):
