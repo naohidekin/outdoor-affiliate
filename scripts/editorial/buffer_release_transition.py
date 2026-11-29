@@ -35,6 +35,8 @@ COORDINATION_RAW_MESSAGE_SHA256 = (
     "bfbed1a5d72bd546936b09842c3ac293eba7b23ccdb57ce2a2eeb66d5558c16e")
 COORDINATION_ANSWER_SHA256 = (
     "9f35b58ddaf3501ccc189fcf52dcac52e00149ec36d4dea4bbe8c8c986aa6056")
+COORDINATION_RAW_MESSAGE_UTF8_BYTES = 726  # Complete wrapper, final newline included.
+COORDINATION_ANSWER_UTF8_BYTES = 130  # Selected answer only, no final newline.
 
 EXPECTED_V2_AUTHORIZATION_SHA256 = (
     "e18f0597782233441b1f753239101cc2a0d1a13ea24f73a0d1eab4b41ff9d041")
@@ -99,15 +101,16 @@ def expected_owner_grant():
             "scope": TRANSITION_GRANT_SCOPE,
             "instructionReference": ROOT_OWNER_INSTRUCTION,
             "instructionSha256": ROOT_OWNER_INSTRUCTION_SHA256,
-            "coordinationReference": COORDINATION_INSTRUCTION,
-            "coordinationRawMessageSha256": COORDINATION_RAW_MESSAGE_SHA256,
-            "coordinationAnswerSha256": COORDINATION_ANSWER_SHA256}
+            "coordinationGrant": {
+                "reference": COORDINATION_INSTRUCTION,
+                "answerSha256": COORDINATION_ANSWER_SHA256},
+            "coordinationRawMessageSha256": COORDINATION_RAW_MESSAGE_SHA256}
 
 
 def _owner_grant(value):
     fields = {"schemaVersion", "kind", "scope", "instructionReference",
-              "instructionSha256", "coordinationReference",
-              "coordinationRawMessageSha256", "coordinationAnswerSha256"}
+              "instructionSha256", "coordinationGrant",
+              "coordinationRawMessageSha256"}
     _require(isinstance(value, dict) and set(value) == fields
              and type(value.get("schemaVersion")) is int
              and value.get("schemaVersion") == 1
@@ -634,9 +637,10 @@ def _prepare_release_successor_v4(runtime, owner_grant):
         "previousRootFreezeSha256": EXPECTED_OLD_ROOT_FREEZE_SHA256,
         "ownerGrantSha256": fingerprint(grant),
         "ownerInstructionReference": ROOT_OWNER_INSTRUCTION,
-        "coordinationReference": COORDINATION_INSTRUCTION,
+        "coordinationGrant": {
+            "reference": COORDINATION_INSTRUCTION,
+            "answerSha256": COORDINATION_ANSWER_SHA256},
         "coordinationRawMessageSha256": COORDINATION_RAW_MESSAGE_SHA256,
-        "coordinationAnswerSha256": COORDINATION_ANSWER_SHA256,
         "rootHandoffSha256": EXPECTED_ROOT_HANDOFF_SHA256,
         "rootFreezeSha256": EXPECTED_ROOT_FREEZE_SHA256,
         "mainSourceReceiptSha256": hashlib.sha256(main_raw).hexdigest(),
@@ -686,9 +690,10 @@ def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
         "previousRootFreezeSha256": EXPECTED_OLD_ROOT_FREEZE_SHA256,
         "ownerGrantSha256": fingerprint(expected_owner_grant()),
         "ownerInstructionReference": ROOT_OWNER_INSTRUCTION,
-        "coordinationReference": COORDINATION_INSTRUCTION,
+        "coordinationGrant": {
+            "reference": COORDINATION_INSTRUCTION,
+            "answerSha256": COORDINATION_ANSWER_SHA256},
         "coordinationRawMessageSha256": COORDINATION_RAW_MESSAGE_SHA256,
-        "coordinationAnswerSha256": COORDINATION_ANSWER_SHA256,
         "rootHandoffSha256": EXPECTED_ROOT_HANDOFF_SHA256,
         "rootFreezeSha256": EXPECTED_ROOT_FREEZE_SHA256,
         "mainSourceReceiptSha256": hashlib.sha256(main_raw).hexdigest(),

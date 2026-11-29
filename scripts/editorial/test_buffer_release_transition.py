@@ -300,6 +300,12 @@ class ReleaseTransitionTests(followup_fixture.ReleaseFollowupTests):
             self.v3_path, self.main_source_manifest, self.main_source_receipt)}
         jobs = copy.deepcopy(self.runtime.ledger.jobs)
         grant = transition.expected_owner_grant()
+        self.assertEqual({
+            "reference": transition.COORDINATION_INSTRUCTION,
+            "answerSha256": transition.COORDINATION_ANSWER_SHA256,
+        }, grant["coordinationGrant"])
+        self.assertEqual(transition.COORDINATION_RAW_MESSAGE_SHA256,
+                         grant["coordinationRawMessageSha256"])
         manifest = transition.prepare_release_successor_v4(self.runtime, grant)
         v4_path = (self.root / "buffer-preflight-reconciliation" /
                    transition.TRANSITION_NAME)
@@ -309,12 +315,14 @@ class ReleaseTransitionTests(followup_fixture.ReleaseFollowupTests):
                          manifest["previousFollowupSha256"])
         self.assertEqual(hashlib.sha256(self.main_v2_receipt.read_bytes()).hexdigest(),
                          manifest["mainSourceReceiptSha256"])
-        self.assertEqual(transition.COORDINATION_INSTRUCTION,
-                         manifest["coordinationReference"])
+        self.assertEqual({
+            "reference": transition.COORDINATION_INSTRUCTION,
+            "answerSha256": transition.COORDINATION_ANSWER_SHA256,
+        }, manifest["coordinationGrant"])
         self.assertEqual(transition.COORDINATION_RAW_MESSAGE_SHA256,
                          manifest["coordinationRawMessageSha256"])
-        self.assertEqual(transition.COORDINATION_ANSWER_SHA256,
-                         manifest["coordinationAnswerSha256"])
+        self.assertNotIn("coordinationReference", manifest)
+        self.assertNotIn("coordinationAnswerSha256", manifest)
         transition.apply_release_successor_v4(self.runtime, manifest, grant)
         self.assertEqual(jobs, self.runtime.ledger.jobs)
         self.assertEqual(before, {path: path.read_bytes() for path in before})

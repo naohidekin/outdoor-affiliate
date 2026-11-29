@@ -22,6 +22,10 @@ also binds the separately verified coordination decision by message reference,
 complete raw-message SHA-256 and selected-answer SHA-256. Those coordination
 fields are copied into V4 for the future Root selection receipt to bind;
 neither Root freeze is treated as human transition authority.
+The normalized `coordinationGrant` object contains exactly `reference` and
+`answerSha256`. Its answer is 130 UTF-8 bytes with no final newline. The
+additional raw wrapper binding covers 726 UTF-8 bytes including its final
+newline.
 
 The only accepted config delta from the old Main manifest is adding
 `buffer.initialSnapshotEnabled: true`: removing that key from the current
