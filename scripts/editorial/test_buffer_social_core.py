@@ -64,6 +64,7 @@ class BufferSocialCoreTests(unittest.TestCase):
             patch.object(followup, 'REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH', None),
             patch.object(followup, 'REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256', None),
             patch.object(followup, 'REVIEWED_FOLLOWUP_ENTRYPOINT', None),
+            patch.object(followup, 'REVIEWED_MAIN_SOURCE_MANIFEST_PATH', None),
             patch.object(admission, 'ENTRYPOINT', None),
             patch.object(admission, 'REVIEWED_DEPENDENCY_ENTRYPOINT', None),
             patch.object(admission, 'REVIEWED_CONTROL_SOURCE_PATH', None),
@@ -1368,6 +1369,7 @@ class BufferSocialCoreTests(unittest.TestCase):
             code='buffer_transport_unknown', outcome='unknown')
         with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
             self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertIsNotNone(self.runtime._buffer_last_attempt_completed_at)
         budget = self.runtime.ledger.inspect_buffer_requests(period)
         hold_id, amount = next(iter(budget['reservations'].items()))
         self.runtime.ledger.cancel_buffer_request_reservation(
@@ -1381,8 +1383,25 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.runtime.buffer_publisher.schedule_or_check = Mock(side_effect=observe)
         gate_now = NOW + timedelta(minutes=3)
         self.runtime.clock = Mock(return_value=gate_now)
+        wait = {'ready': False, 'reason': 'buffer_owner_status_refresh_wait'}
         with patch.dict('buffer_preflight_reconciliation.TARGETS', {
                 job['id']: job['social']['revision']}), \
+             patch('buffer_preflight_reconciliation.status_observed_after',
+                   return_value=wait) as status_after, \
+             patch('buffer_preflight_reconciliation.readiness',
+                   side_effect=AssertionError('stale status cannot reach recovery')), \
+             patch('buffer_preflight_reconciliation.claim') as claim:
+            self.assertEqual({'status': 'waiting_dependency', 'reason': wait['reason']},
+                             self.runtime.publish_buffer_social(job, now=gate_now))
+        status_after.assert_called_once_with(self.runtime._buffer_last_attempt_completed_at)
+        claim.assert_not_called()
+        self.runtime.buffer_publisher.schedule_or_check.assert_not_called()
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
+        with patch.dict('buffer_preflight_reconciliation.TARGETS', {
+                job['id']: job['social']['revision']}), \
+             patch('buffer_preflight_reconciliation.status_observed_after',
+                   return_value={'ready': True}), \
              patch('buffer_preflight_reconciliation.readiness', return_value={
                 'ready': True, 'manifestSha256': 'a' * 64}) as readiness, \
              patch('buffer_preflight_reconciliation.claim') as claim, \
@@ -1494,7 +1513,9 @@ class BufferSocialCoreTests(unittest.TestCase):
         with unittest.mock.patch.object(self.runtime.ledger, 'inspect_buffer_requests',
                                         return_value={'limit': 60, 'remaining': 15,
                                                       'retryAfterUntil': None,
-                                                      'reservations': {}}):
+                                                      'reservations': {}}), \
+             unittest.mock.patch('buffer_preflight_reconciliation.status_observed_after',
+                                 return_value={'ready': True}):
             self.assertEqual({'status': 'waiting_dependency',
                               'reason': 'buffer_owner_headroom_wait'},
                              self.runtime.publish_buffer_social(job, now=eligible))
@@ -1505,9 +1526,11 @@ class BufferSocialCoreTests(unittest.TestCase):
         readiness.reset_mock()
         readiness.side_effect = None
         readiness.return_value = {'ready': False, 'reason': 'buffer_owner_headroom_wait'}
-        self.assertEqual({'status': 'waiting_dependency',
-                          'reason': 'buffer_owner_headroom_wait'},
-                         self.runtime.publish_buffer_social(job, now=eligible))
+        with unittest.mock.patch('buffer_preflight_reconciliation.status_observed_after',
+                                 return_value={'ready': True}):
+            self.assertEqual({'status': 'waiting_dependency',
+                              'reason': 'buffer_owner_headroom_wait'},
+                             self.runtime.publish_buffer_social(job, now=eligible))
         readiness.assert_called_once()
         self.assertEqual(1, adapter.calls)
         self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])

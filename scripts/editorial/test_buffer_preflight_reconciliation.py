@@ -121,7 +121,8 @@ class ReconciliationTests(unittest.TestCase):
                                        "REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH", None),
                           patch.object(followup,
                                        "REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256", None),
-                          patch.object(followup, "REVIEWED_FOLLOWUP_ENTRYPOINT", None)]
+                          patch.object(followup, "REVIEWED_FOLLOWUP_ENTRYPOINT", None),
+                          patch.object(followup, "REVIEWED_MAIN_SOURCE_MANIFEST_PATH", None)]
         for item in self.constants:
             item.start()
 

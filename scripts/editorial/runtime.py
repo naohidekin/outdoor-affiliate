@@ -3227,7 +3227,7 @@ class Runtime:
             initial_continuation=initial_continuation)
         if isinstance(admission, dict) and admission.get('wait') is True:
             return {'status': 'waiting_dependency', 'reason': admission['reason']}
-        refresh = self._buffer_admission_snapshot_refresh(admission)
+        refresh = self._buffer_owner_status_refresh()
         if refresh.get('ready') is not True:
             return {'status': 'waiting_dependency', 'reason': refresh['reason']}
         first_schedule = (before.get('markerExists') is False
@@ -3307,11 +3307,10 @@ class Runtime:
             result = self.buffer_publisher.schedule_or_check(current, now=now)
         except Exception as error:
             caught = error
-        finally:
-            if isinstance(admission, dict) and admission.get('armed') is True:
-                self._buffer_last_attempt_completed_at = self.clock()
         after = self._buffer_request_snapshot(social['revision'])
         actual = after['requestCount'] - before['requestCount']
+        if settings.get('transport') == 'owner_oauth_v1' and actual > 0:
+            self._buffer_last_attempt_completed_at = self.clock()
         if actual < 0 or hold is None and actual:
             raise ValueError('buffer_request_budget_requires_reconciliation')
         if hold is not None:
@@ -3488,9 +3487,8 @@ class Runtime:
             return False
         raise ValueError('buffer_publication_requires_reconciliation')
 
-    def _buffer_admission_snapshot_refresh(self, admission):
-        if (not isinstance(admission, dict) or admission.get('armed') is not True
-                or self._buffer_last_attempt_completed_at is None):
+    def _buffer_owner_status_refresh(self):
+        if self._buffer_last_attempt_completed_at is None:
             return {'ready': True}
         from buffer_preflight_reconciliation import status_observed_after
         return status_observed_after(self._buffer_last_attempt_completed_at)
