@@ -716,11 +716,99 @@ class BufferSocialCoreTests(unittest.TestCase):
         publisher = Mock(side_effect=ValueError('fixture_scheduled_path'))
         self.runtime.buffer_publisher.schedule_or_check = publisher
         with patch.object(self.runtime, '_buffer_initial_readiness',
-                          side_effect=AssertionError('first schedule precheck must not run')):
+                          side_effect=AssertionError('first schedule precheck must not run')), \
+             patch.object(self.runtime, '_buffer_scheduled_readiness',
+                          side_effect=AssertionError('future check must not run')):
             with self.assertRaisesRegex(ValueError, 'fixture_scheduled_path'):
                 self.runtime.publish_buffer_social(job, now=NOW)
         publisher.assert_called_once()
         self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
+    def test_due_owner_verification_waits_before_budget_poll_or_transport(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        job['stage'] = 'social_scheduled'
+        job['social']['bufferSchedule'] = {
+            'nextCheckAt': (NOW - timedelta(seconds=1)).isoformat(), 'duePolls': 0}
+        self._save(job)
+        marker = (self.runtime.root / 'buffer-publications' /
+                  (job['social']['revision'] + '.json'))
+        publisher = Mock(side_effect=AssertionError('transport must not run'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        cases = [
+            (NOW.isoformat(), 1),
+            ((NOW - timedelta(days=1)).isoformat(), 2),
+            (None, 2),
+        ]
+        for preflight_at, required in cases:
+            value = {'revision': job['social']['revision'], 'phase': 'scheduled',
+                     'pending': None, 'bufferRequests': 2, 'polls': 0,
+                     'nextCheckAt': job['social']['bufferSchedule']['nextCheckAt'],
+                     'sharedRateLimits': [], 'retryAfter': None}
+            if preflight_at is not None:
+                value['preflightAt'] = preflight_at
+            atomic(marker, value)
+            before = marker.read_bytes()
+            waiting = {'ready': False, 'reason': 'buffer_owner_priority_work'}
+            with self.subTest(preflight_at=preflight_at), \
+                 patch.object(self.runtime, '_buffer_scheduled_readiness',
+                              return_value=waiting) as readiness:
+                self.assertEqual({'status': 'waiting_dependency',
+                                  'reason': 'buffer_owner_priority_work'},
+                                 self.runtime.publish_buffer_social(job, now=NOW))
+                readiness.assert_called_once_with(NOW, required)
+            self.assertEqual(before, marker.read_bytes())
+            self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+        publisher.assert_not_called()
+
+    def test_due_owner_verification_ready_enters_normal_path_once(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        job['stage'] = 'social_scheduled'
+        job['social']['bufferSchedule'] = {
+            'nextCheckAt': (NOW - timedelta(seconds=1)).isoformat(), 'duePolls': 0}
+        self._save(job)
+        marker = (self.runtime.root / 'buffer-publications' /
+                  (job['social']['revision'] + '.json'))
+        atomic(marker, {'revision': job['social']['revision'], 'phase': 'scheduled',
+                        'pending': None, 'bufferRequests': 2, 'polls': 0,
+                        'nextCheckAt': job['social']['bufferSchedule']['nextCheckAt'],
+                        'preflightAt': NOW.isoformat(),
+                        'sharedRateLimits': [], 'retryAfter': None})
+        publisher = Mock(side_effect=ValueError('fixture_due_path'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        with patch.object(self.runtime, '_buffer_scheduled_readiness',
+                          return_value={'ready': True}) as readiness:
+            with self.assertRaisesRegex(ValueError, 'fixture_due_path'):
+                self.runtime.publish_buffer_social(job, now=NOW)
+        readiness.assert_called_once_with(NOW, 1)
+        publisher.assert_called_once()
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
+    def test_verified_and_unverified_markers_exclude_due_priority_gate(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        job['stage'] = 'social_scheduled'
+        job['social']['bufferSchedule'] = {
+            'nextCheckAt': (NOW - timedelta(seconds=1)).isoformat(), 'duePolls': 0}
+        self._save(job)
+        marker = (self.runtime.root / 'buffer-publications' /
+                  (job['social']['revision'] + '.json'))
+        for phase in ('verified', 'unverified'):
+            atomic(marker, {'revision': job['social']['revision'], 'phase': phase,
+                            'pending': None, 'bufferRequests': 0,
+                            'sharedRateLimits': [], 'retryAfter': None})
+            publisher = Mock(side_effect=ValueError('fixture_' + phase))
+            self.runtime.buffer_publisher.schedule_or_check = publisher
+            with self.subTest(phase=phase), \
+                 patch.object(self.runtime, '_buffer_scheduled_readiness',
+                              side_effect=AssertionError('excluded phase')):
+                expected = 'fixture_verified' if phase == 'verified' else \
+                           'buffer_publication_requires_reconciliation'
+                with self.assertRaisesRegex(ValueError, expected):
+                    self.runtime.publish_buffer_social(job, now=NOW)
+            self.assertEqual(1 if phase == 'verified' else 0, publisher.call_count)
+            self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
 
     def test_non_target_dedup_marker_never_enters_legacy_recovery_or_replays(self):
         from unittest.mock import Mock, patch
@@ -734,6 +822,8 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.runtime.buffer_publisher.schedule_or_check = publisher
         with patch.object(self.runtime, '_buffer_initial_readiness',
                           side_effect=AssertionError('not a first schedule')), \
+             patch.object(self.runtime, '_buffer_scheduled_readiness',
+                          side_effect=AssertionError('dedup is excluded')), \
              patch('buffer_preflight_reconciliation.readiness',
                    side_effect=AssertionError('legacy recovery is target-only')):
             with self.assertRaisesRegex(ValueError, 'buffer_publication_requires_reconciliation'):

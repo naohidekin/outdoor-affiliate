@@ -46,6 +46,8 @@ REVIEWED_DEPENDENCY_PATHS = None
 REVIEWED_DEPENDENCY_RELEASE = None
 REVIEWED_OWNER_FREEZE_RECEIPT_PATH = None
 REVIEWED_OWNER_FREEZE_RECEIPT_SHA256 = None
+# Armed only after the owner worker release and shared priority predicate freeze.
+REVIEWED_PRIORITY_STATUS_CONTRACT = None
 
 
 def _require(value, reason):
@@ -167,8 +169,55 @@ def _owner_state(operations, now_ms):
             "codeSha256": _code_hashes()}
 
 
-def _status_readiness(now):
-    _, status = _read(STATUS_PATH)
+def _priority_status_readiness(status, now):
+    expected = REVIEWED_PRIORITY_STATUS_CONTRACT
+    if expected is None:
+        return None
+    wait = {"ready": False, "reason": "buffer_owner_priority_status_wait"}
+    expected_fields = {"schemaVersion", "predicateId", "predicateSha256",
+                       "ownerReleaseSha256"}
+    if (not isinstance(expected, dict) or set(expected) != expected_fields
+            or expected.get("schemaVersion") != 1
+            or not isinstance(expected.get("predicateId"), str)
+            or re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", expected["predicateId"]) is None
+            or any(not isinstance(expected.get(key), str)
+                   or re.fullmatch(r"[a-f0-9]{64}", expected[key]) is None
+                   for key in ("predicateSha256", "ownerReleaseSha256"))):
+        return wait
+    value = status.get("campBufferPriority")
+    fields = expected_fields | {"observedAt", "state", "expiresAt"}
+    if (not isinstance(value, dict) or set(value) != fields
+            or any(value.get(key) != expected[key] for key in expected_fields)
+            or value.get("observedAt") != status.get("updatedAt")
+            or value.get("state") not in ("clear", "blocked", "unavailable")):
+        return wait
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        return wait
+    try:
+        observed = datetime.fromisoformat(value["observedAt"].replace("Z", "+00:00"))
+        expires = datetime.fromisoformat(value["expiresAt"].replace("Z", "+00:00"))
+        current = now.astimezone(timezone.utc)
+    except (AttributeError, TypeError, ValueError):
+        return wait
+    if (observed.utcoffset() != timedelta(0) or expires.utcoffset() != timedelta(0)
+            or not timedelta(0) < expires - observed <= timedelta(seconds=180)
+            or not observed <= current <= expires):
+        return wait
+    if value["state"] == "blocked":
+        return {"ready": False, "reason": "buffer_owner_priority_work"}
+    if value["state"] != "clear":
+        return wait
+    return {"ready": True}
+
+
+def _status_readiness(now, graphql_calls=8):
+    _require(type(graphql_calls) is int and 1 <= graphql_calls <= 8, "readiness_calls")
+    try:
+        _, status = _read(STATUS_PATH)
+    except (OSError, TypeError, ValueError):
+        if REVIEWED_PRIORITY_STATUS_CONTRACT is not None:
+            return {"ready": False, "reason": "buffer_owner_priority_status_wait"}
+        raise
     governor, auth = status.get("bufferGovernor"), (status.get("bufferGovernor") or {}).get("auth")
     try:
         observed = datetime.fromisoformat(status["updatedAt"].replace("Z", "+00:00"))
@@ -177,7 +226,13 @@ def _status_readiness(now):
         return {"ready": False, "reason": "buffer_owner_status_invalid"}
     if not (timedelta(0) <= age <= timedelta(seconds=180)):
         return {"ready": False, "reason": "buffer_owner_status_stale"}
-    minimum = 8 if isinstance(auth, dict) and auth.get("refreshRequired") is False else 9
+    priority = _priority_status_readiness(status, now)
+    if priority is not None and priority.get("ready") is not True:
+        return priority
+    refresh = auth.get("refreshRequired") if isinstance(auth, dict) else None
+    if REVIEWED_PRIORITY_STATUS_CONTRACT is not None and type(refresh) is not bool:
+        return {"ready": False, "reason": "buffer_owner_status_unready"}
+    minimum = graphql_calls + (0 if refresh is False else 1)
     if not (status.get("connected") is True and status.get("schedulingEnabled") is True
             and isinstance(governor, dict) and governor.get("state") == "active"
             and governor.get("canSpend") is True and isinstance(auth, dict)
@@ -191,10 +246,19 @@ def _status_readiness(now):
 
 def initial_readiness(now):
     """Read-only owner gate before a new publication marker or reservation exists."""
+    if REVIEWED_PRIORITY_STATUS_CONTRACT is not None:
+        return _status_readiness(now, 8)
     rows = _priority_rows([], int(now.timestamp() * 1000))
     if rows:
         return {"ready": False, "reason": "buffer_owner_priority_work"}
     return _status_readiness(now)
+
+
+def scheduled_readiness(now, graphql_calls):
+    """Armed-only gate for a due scheduled readback; legacy v1 remains unchanged."""
+    if REVIEWED_PRIORITY_STATUS_CONTRACT is None:
+        return None
+    return _status_readiness(now, graphql_calls)
 
 
 def _grant(value):
@@ -420,16 +484,20 @@ def readiness(runtime, job, now):
                 (job["id"] + "-original-marker.json")).read_bytes()
     _require(raw == archived and hashlib.sha256(raw).hexdigest() == bound["sha256"],
              "marker_changed")
-    try:
-        _owner_state(manifest["ownerEvidence"]["operations"], int(now.timestamp() * 1000))
-    except ValueError as error:
-        if str(error) == "buffer_preflight_reconciliation_owner_priority_missing":
-            pass
+    operations = manifest["ownerEvidence"]["operations"]
+    if REVIEWED_PRIORITY_STATUS_CONTRACT is None:
+        try:
+            _owner_state(operations, int(now.timestamp() * 1000))
+        except ValueError as error:
+            if str(error) == "buffer_preflight_reconciliation_owner_priority_missing":
+                pass
+            else:
+                raise
         else:
-            raise
+            return {"ready": False, "reason": "buffer_owner_priority_work"}
     else:
-        return {"ready": False, "reason": "buffer_owner_priority_work"}
-    status = _status_readiness(now)
+        _no_owner_effects(operations)
+    status = _status_readiness(now, 8)
     if status.get("ready") is not True:
         return status
     return {"ready": True, "manifestSha256": fingerprint(authorization)}

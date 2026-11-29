@@ -119,13 +119,29 @@ class ReconciliationTests(unittest.TestCase):
         recovery.TARGETS.update(self.original_targets)
         self.tmp.cleanup()
 
-    def _status(self, *, available, refresh):
+    def _status(self, *, available, refresh, priority=None, updated_at=None):
         if self.status.exists():
             self.status.unlink()
-        write(self.status, {"connected": True, "schedulingEnabled": True,
-            "updatedAt": NOW.astimezone(timezone.utc).isoformat(),
+        value = {"connected": True, "schedulingEnabled": True,
+            "updatedAt": updated_at or NOW.astimezone(timezone.utc).isoformat(),
             "bufferGovernor": {"state": "active", "canSpend": True, "available": available,
-                               "auth": {"state": "ready", "refreshRequired": refresh}}})
+                               "auth": {"state": "ready", "refreshRequired": refresh}}}
+        if priority is not None:
+            value["campBufferPriority"] = priority
+        write(self.status, value)
+
+    @staticmethod
+    def _priority_contract():
+        return {"schemaVersion": 1, "predicateId": "camp_buffer_priority_fixture_v1",
+                "predicateSha256": "c" * 64, "ownerReleaseSha256": "d" * 64}
+
+    def _priority_status(self, state="clear", **changes):
+        observed = NOW.astimezone(timezone.utc).isoformat()
+        value = {**self._priority_contract(), "observedAt": observed,
+                 "state": state,
+                 "expiresAt": (NOW + timedelta(seconds=120)).astimezone(timezone.utc).isoformat()}
+        value.update(changes)
+        return value
 
     def _apply_v1(self):
         manifest = recovery.prepare(self.runtime, self.grant, NOW)
@@ -351,6 +367,71 @@ class ReconciliationTests(unittest.TestCase):
                          recovery.initial_readiness(NOW))
         self._status(available=9, refresh=True)
         self.assertEqual({"ready": True}, recovery.initial_readiness(NOW))
+
+    def test_armed_priority_status_is_strict_fresh_and_purpose_bounded(self):
+        contract = self._priority_contract()
+        with patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT", contract):
+            self._status(available=8, refresh=False, priority=self._priority_status())
+            self.assertEqual({"ready": True}, recovery.initial_readiness(NOW))
+            self._status(available=8, refresh=True, priority=self._priority_status())
+            self.assertEqual({"ready": False, "reason": "buffer_owner_headroom_wait",
+                              "available": 8, "required": 9},
+                             recovery.initial_readiness(NOW))
+
+            self._status(available=2, refresh=True, priority=self._priority_status())
+            self.assertEqual({"ready": True}, recovery.scheduled_readiness(NOW, 1))
+            self.assertEqual({"ready": False, "reason": "buffer_owner_headroom_wait",
+                              "available": 2, "required": 3},
+                             recovery.scheduled_readiness(NOW, 2))
+
+            self._status(available=9, refresh=False,
+                         priority=self._priority_status(state="blocked"))
+            self.assertEqual({"ready": False, "reason": "buffer_owner_priority_work"},
+                             recovery.initial_readiness(NOW))
+
+    def test_armed_priority_status_missing_mismatch_or_expired_waits(self):
+        contract = self._priority_contract()
+        cases = [
+            None,
+            self._priority_status(predicateSha256="e" * 64),
+            self._priority_status(expiresAt=(NOW - timedelta(seconds=1)).isoformat()),
+            self._priority_status(observedAt=(NOW - timedelta(seconds=1)).isoformat()),
+            self._priority_status(expiresAt=(NOW + timedelta(seconds=181)).isoformat()),
+            self._priority_status(observedAt=NOW.replace(tzinfo=None).isoformat(),
+                                  expiresAt=(NOW.replace(tzinfo=None)
+                                             + timedelta(seconds=120)).isoformat()),
+            {**self._priority_status(), "extra": True},
+            self._priority_status(state="unknown"),
+        ]
+        with patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT", contract):
+            for priority in cases:
+                with self.subTest(priority=priority):
+                    self._status(available=9, refresh=False, priority=priority)
+                    self.assertEqual(
+                        {"ready": False, "reason": "buffer_owner_priority_status_wait"},
+                        recovery.initial_readiness(NOW))
+            future = NOW + timedelta(seconds=1)
+            self._status(
+                available=9, refresh=False, updated_at=future.astimezone(timezone.utc).isoformat(),
+                priority=self._priority_status(
+                    observedAt=future.astimezone(timezone.utc).isoformat(),
+                    expiresAt=(future + timedelta(seconds=120)).astimezone(timezone.utc).isoformat()))
+            self.assertEqual({"ready": False, "reason": "buffer_owner_status_stale"},
+                             recovery.initial_readiness(NOW))
+            self.status.unlink()
+            self.assertEqual(
+                {"ready": False, "reason": "buffer_owner_priority_status_wait"},
+                recovery.initial_readiness(NOW))
+
+    def test_armed_exact_reconciliation_uses_owner_priority_status_not_local_copy(self):
+        manifest = self._apply_v1()
+        job = self.jobs[next(iter(recovery.TARGETS))]
+        self._status(available=8, refresh=False, priority=self._priority_status())
+        with patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT",
+                          self._priority_contract()):
+            ready = recovery.readiness(self.runtime, job, NOW)
+        self.assertTrue(ready["ready"])
+        self.assertEqual(fingerprint(manifest), ready["manifestSha256"])
 
 
 if __name__ == "__main__":

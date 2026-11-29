@@ -3222,6 +3222,12 @@ class Runtime:
             initial = self._buffer_initial_readiness(self.clock())
             if initial.get('ready') is not True:
                 return {'status': 'waiting_dependency', 'reason': initial['reason']}
+        due_calls = self._buffer_due_readiness_calls(
+            current, before, now, settings.get('maxDuePolls', 3))
+        if due_calls is not None and settings.get('transport') == 'owner_oauth_v1':
+            due_ready = self._buffer_scheduled_readiness(now, due_calls)
+            if due_ready is not None and due_ready.get('ready') is not True:
+                return {'status': 'waiting_dependency', 'reason': due_ready['reason']}
         if before.get('phase') == 'dedup':
             from buffer_preflight_reconciliation import TARGETS, readiness
             if TARGETS.get(current.get('id')) != social.get('revision'):
@@ -3352,7 +3358,8 @@ class Runtime:
         marker = self.root / 'buffer-publications' / (revision + '.json')
         if not marker.exists():
             return {'markerExists': False, 'requestCount': 0, 'rateLimits': [], 'retryAfter': None,
-                    'phase': None, 'pending': None, 'jobId': None,
+                    'phase': None, 'preflightAt': None, 'nextCheckAt': None, 'polls': None,
+                    'pending': None, 'jobId': None,
                     'approvalRequestId': None, 'postId': None, 'scheduleOperation': None,
                     'ownerTransportReceipts': []}
         if marker.is_symlink() or marker.stat().st_mode & 0o777 != 0o600:
@@ -3366,6 +3373,8 @@ class Runtime:
         return {'markerExists': True, 'requestCount': state.get('bufferRequests', 0),
                 'rateLimits': copy.deepcopy(state.get('sharedRateLimits', [])),
                 'retryAfter': state.get('retryAfter'), 'phase': state.get('phase'),
+                'preflightAt': state.get('preflightAt'),
+                'nextCheckAt': state.get('nextCheckAt'), 'polls': state.get('polls', 0),
                 'pending': copy.deepcopy(state.get('pending')),
                 'jobId': state.get('jobId'),
                 'approvalRequestId': state.get('approvalRequestId'),
@@ -3378,6 +3387,39 @@ class Runtime:
     def _buffer_initial_readiness(now):
         from buffer_preflight_reconciliation import initial_readiness
         return initial_readiness(now)
+
+    @staticmethod
+    def _buffer_scheduled_readiness(now, graphql_calls):
+        from buffer_preflight_reconciliation import scheduled_readiness
+        return scheduled_readiness(now, graphql_calls)
+
+    @staticmethod
+    def _buffer_due_readiness_calls(current, before, now, max_polls):
+        if (current.get('stage') != 'social_scheduled' or before.get('markerExists') is not True
+                or before.get('phase') != 'scheduled' or before.get('pending') is not None
+                or type(max_polls) is not int or not 1 <= max_polls <= 10
+                or type(before.get('polls', 0)) is not int
+                or before.get('polls', 0) >= max_polls):
+            return None
+        schedule = (current.get('social') or {}).get('bufferSchedule') or {}
+        try:
+            due = datetime.fromisoformat(schedule['nextCheckAt'].replace('Z', '+00:00'))
+            if (due.tzinfo is None or due.utcoffset() is None or now < due):
+                return None
+            marker_next = before.get('nextCheckAt')
+            if marker_next is not None:
+                marker_due = datetime.fromisoformat(marker_next.replace('Z', '+00:00'))
+                if (marker_due.tzinfo is None or marker_due.utcoffset() is None or now < marker_due):
+                    return None
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None
+        try:
+            preflight = datetime.fromisoformat(before['preflightAt'].replace('Z', '+00:00'))
+            if preflight.tzinfo is not None and preflight.utcoffset() is not None:
+                return 1 if preflight.astimezone(JST).date() == now.astimezone(JST).date() else 2
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass
+        return 2
 
     def _owner_not_sent_zero_graphql(self, before, after, caught, current):
         from buffer_owner_oauth_client import (BufferOwnerOAuthClient, BufferOwnerOAuthError,
