@@ -1358,6 +1358,68 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.assertEqual([18], list(
             self.runtime.ledger.inspect_buffer_requests(period)['reservations'].values()))
 
+    def test_elapsed_prepost_deferred_resume_rechecks_fresh_initial_headroom(self):
+        job = self._approved_buffer_job()
+        revision = job['social']['revision']
+        approval_id = job['social']['approval']['request_id']
+        eligible = NOW + timedelta(minutes=55)
+        hint = AdmissionFake()
+        self.runtime.buffer_admission_client = hint
+        readiness = unittest.mock.Mock(return_value={'ready': True})
+        self.runtime._buffer_initial_readiness = readiness
+        result = {'status': 'deferred', 'verified': False,
+                  'fingerprint': revision, 'bufferPostId': None, 'dueAt': None,
+                  'bufferStatus': 'not_created', 'reason': 'buffer_minimum_root_gap',
+                  'nextEligibleAt': eligible.isoformat()}
+
+        class Adapter:
+            calls = 0
+
+            def schedule_or_check(inner, current, now=None):
+                inner.calls += 1
+                if inner.calls != 1:
+                    raise AssertionError('deferred continuation reached Buffer before readiness')
+                atomic(self.runtime.root / 'buffer-publications' / (revision + '.json'), {
+                    'revision': revision, 'phase': 'deferred', 'pending': None,
+                    'bufferRequests': 2, 'jobId': job['id'],
+                    'approvalRequestId': approval_id, 'postId': None,
+                    'scheduleOperation': None, 'result': copy.deepcopy(result),
+                    'sharedRateLimits': [
+                        {'name': str(seconds), 'quota': limit, 'window': seconds,
+                         'remaining': limit - 2, 'resetAfter': 600}
+                        for seconds, limit in ((900, 12), (86400, 30), (2592000, 900))],
+                    'retryAfter': None})
+                return copy.deepcopy(result)
+
+        adapter = Adapter()
+        self.runtime.buffer_publisher = adapter
+        self.assertEqual(result, self.runtime.publish_buffer_social(job, now=NOW))
+        self.assertEqual(1, adapter.calls)
+        self.assertEqual(1, len(hint.upserts))
+
+        readiness.reset_mock()
+        readiness.return_value = {'ready': False, 'reason': 'buffer_owner_headroom_wait'}
+        period = self.runtime.ledger.production_schedule.period_key(eligible)
+        with unittest.mock.patch('buffer_preflight_reconciliation.status_observed_after',
+                                 return_value={'ready': True}) as status_after:
+            self.assertEqual({'status': 'waiting_dependency',
+                              'reason': 'buffer_owner_headroom_wait'},
+                             self.runtime.publish_buffer_social(job, now=eligible))
+        status_after.assert_called_once_with(self.runtime._buffer_last_attempt_completed_at)
+        readiness.assert_called_once()
+        self.assertEqual(1, adapter.calls)
+        self.assertEqual(1, len(hint.upserts))
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
+        self.runtime.buffer_admission_client = None
+        readiness.reset_mock()
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_owner_headroom_wait'},
+                         self.runtime.publish_buffer_social(job, now=eligible))
+        readiness.assert_called_once()
+        self.assertEqual(1, adapter.calls)
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
     def test_deferred_capacity_wait_preserves_stage_budget_and_dispatches_no_error(self):
         job = self._published_for_period()
         self.runtime.make_social(job)

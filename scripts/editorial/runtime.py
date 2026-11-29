@@ -3220,14 +3220,19 @@ class Runtime:
             raise ValueError('current_social_owner_approval_required')
         before = self._buffer_request_snapshot(social['revision'])
         recovery = None
+        initial_continuation = self._buffer_prepost_deferred_continuation(
+            current, before, now)
         admission = self._buffer_admission_registration(
-            current, before, now, settings)
+            current, before, now, settings,
+            initial_continuation=initial_continuation)
         if isinstance(admission, dict) and admission.get('wait') is True:
             return {'status': 'waiting_dependency', 'reason': admission['reason']}
         refresh = self._buffer_admission_snapshot_refresh(admission)
         if refresh.get('ready') is not True:
             return {'status': 'waiting_dependency', 'reason': refresh['reason']}
-        if (before.get('markerExists') is False and current.get('stage') == 'social_approved'
+        first_schedule = (before.get('markerExists') is False
+                          and current.get('stage') == 'social_approved')
+        if ((first_schedule or initial_continuation)
                 and settings.get('transport') == 'owner_oauth_v1'):
             initial = self._buffer_initial_readiness(self.clock())
             if initial.get('ready') is not True:
@@ -3350,7 +3355,8 @@ class Runtime:
             self._buffer_admission_clear(current, admission, self.clock())
         raise ValueError('buffer_publication_requires_reconciliation')
 
-    def _buffer_admission_registration(self, current, before, now, settings):
+    def _buffer_admission_registration(
+            self, current, before, now, settings, *, initial_continuation=False):
         """Register one advisory ticket only after local eligibility is proven."""
         if settings.get('transport') != 'owner_oauth_v1':
             return None
@@ -3377,6 +3383,9 @@ class Runtime:
         approval = social.get('approval') or {}
         purpose = None
         calls = None
+        if initial_continuation:
+            return {'accepted': False, 'armed': True,
+                    'initialContinuation': True}
         if (before.get('markerExists') is False
                 and before.get('phase') is None and before.get('pending') is None
                 and current.get('stage') == 'social_approved'):
@@ -3433,6 +3442,28 @@ class Runtime:
             return None
         return {**result, 'armed': True, 'case': case,
                 'purpose': purpose, 'graphqlCalls': calls}
+
+    @staticmethod
+    def _buffer_prepost_deferred_continuation(current, before, now):
+        if before.get('phase') != 'deferred':
+            return False
+        from buffer_publisher import deferred_result
+        if deferred_result(before, now) is not None:
+            return False
+        social = current.get('social') or {}
+        approval = social.get('approval') or {}
+        valid = (before.get('markerExists') is True
+                 and current.get('stage') == 'social_approved'
+                 and before.get('pending') is None
+                 and before.get('postId') is None
+                 and before.get('scheduleOperation') is None
+                 and before.get('jobId') == current.get('id')
+                 and before.get('approvalRequestId') == approval.get('request_id')
+                 and type(before.get('requestCount')) is int
+                 and before['requestCount'] >= 1)
+        if not valid:
+            raise ValueError('buffer_publication_requires_reconciliation')
+        return True
 
     def _buffer_admission_snapshot_refresh(self, admission):
         if (not isinstance(admission, dict) or admission.get('armed') is not True
