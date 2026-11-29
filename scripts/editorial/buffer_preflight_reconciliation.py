@@ -32,7 +32,11 @@ SUCCESSOR_SCOPE = "exact_two_revision_owner_transport_release_v2"
 SUCCESSOR_OWNER_INSTRUCTION = (
     "codex-thread:01a19beb-c298-7b23-926f-bbae16a35acd/"
     "user-message:01a22659-8eae-7d91-b520-a8787ada9857")
+# SHA-256 of the exact current owner user-message text after Unicode-preserving
+# str.strip(), encoded as UTF-8.
+SUCCESSOR_OWNER_INSTRUCTION_SHA256 = "1071496eb2dc1afe0554354758f041c329bb8b88f74ab8906e9081018d74529d"
 SUCCESSOR_NAME = "authorization-successor-v2.json"
+OWNER_FREEZE_KIND = "camp_owner_oauth_release_freeze_v2"
 OWNER_ENTRYPOINT = Path(ENTRYPOINT)
 
 # Filled only by a reviewed code change after the owner v2 release freezes.
@@ -40,6 +44,8 @@ OWNER_ENTRYPOINT = Path(ENTRYPOINT)
 # the original v1 readiness behavior; setting either without the other blocks.
 REVIEWED_DEPENDENCY_PATHS = None
 REVIEWED_DEPENDENCY_RELEASE = None
+REVIEWED_OWNER_FREEZE_RECEIPT_PATH = None
+REVIEWED_OWNER_FREEZE_RECEIPT_SHA256 = None
 
 
 def _require(value, reason):
@@ -63,10 +69,17 @@ def _code_hashes():
 
 
 def _release_configuration():
-    if REVIEWED_DEPENDENCY_PATHS is None and REVIEWED_DEPENDENCY_RELEASE is None:
+    configured = (REVIEWED_DEPENDENCY_PATHS, REVIEWED_DEPENDENCY_RELEASE,
+                  REVIEWED_OWNER_FREEZE_RECEIPT_PATH, REVIEWED_OWNER_FREEZE_RECEIPT_SHA256)
+    if all(value is None for value in configured):
         return None
     _require(isinstance(REVIEWED_DEPENDENCY_PATHS, dict)
-             and isinstance(REVIEWED_DEPENDENCY_RELEASE, dict), "owner_release_review")
+             and isinstance(REVIEWED_DEPENDENCY_RELEASE, dict)
+             and isinstance(REVIEWED_OWNER_FREEZE_RECEIPT_PATH, Path)
+             and REVIEWED_OWNER_FREEZE_RECEIPT_PATH.is_absolute()
+             and isinstance(REVIEWED_OWNER_FREEZE_RECEIPT_SHA256, str)
+             and re.fullmatch(r"[a-f0-9]{64}", REVIEWED_OWNER_FREEZE_RECEIPT_SHA256),
+             "owner_release_review")
     paths, release = REVIEWED_DEPENDENCY_PATHS, REVIEWED_DEPENDENCY_RELEASE
     _require(len(paths) >= 4 and all(isinstance(name, str)
              and re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", name)
@@ -98,6 +111,21 @@ def _release_configuration():
              "owner_release_review")
     _require(OWNER_ENTRYPOINT.resolve(strict=False) == resolved[release["entrypoint"]],
              "owner_entrypoint_not_selected")
+    try:
+        receipt_path = REVIEWED_OWNER_FREEZE_RECEIPT_PATH.resolve(strict=False)
+        _require(receipt_path.is_relative_to(root), "owner_freeze_receipt_path")
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("buffer_preflight_reconciliation_owner_freeze_receipt_path") from None
+    raw, receipt = _read(REVIEWED_OWNER_FREEZE_RECEIPT_PATH)
+    _require(hashlib.sha256(raw).hexdigest() == REVIEWED_OWNER_FREEZE_RECEIPT_SHA256,
+             "owner_freeze_receipt_changed")
+    expected_receipt = {"schemaVersion": 1, "kind": OWNER_FREEZE_KIND,
+                        "ownerInstruction": {
+                            "reference": SUCCESSOR_OWNER_INSTRUCTION,
+                            "sha256": SUCCESSOR_OWNER_INSTRUCTION_SHA256},
+                        "paths": {name: str(path) for name, path in paths.items()},
+                        "release": release}
+    _require(receipt == expected_receipt, "owner_freeze_receipt_invalid")
     return paths, json.loads(canonical(release))
 
 
@@ -147,7 +175,8 @@ def _grant(value):
 
 def _successor_grant(value):
     grant = _grant(value)
-    _require(grant["instructionReference"] == SUCCESSOR_OWNER_INSTRUCTION,
+    _require(grant["instructionReference"] == SUCCESSOR_OWNER_INSTRUCTION
+             and grant["instructionSha256"] == SUCCESSOR_OWNER_INSTRUCTION_SHA256,
              "successor_owner_grant")
     return grant
 
@@ -195,7 +224,7 @@ def _exact_marker(runtime, job_id, bound, *, require_no_claim):
     claim = (runtime.root / "buffer-preflight-reconciliation" /
              (job_id + "-resume-claim.json"))
     if require_no_claim:
-        _require(not claim.exists(), "successor_resume_claim_exists")
+        _require(not claim.exists() and not claim.is_symlink(), "successor_resume_claim_exists")
     return {"revision": bound["revision"], "markerSha256": bound["sha256"],
             "archiveSha256": hashlib.sha256(archived).hexdigest(),
             "approvalRequestId": approval["request_id"]}
@@ -245,6 +274,7 @@ def prepare_successor(runtime, owner_grant):
             "previousAuthorizationSha256": hashlib.sha256(old_raw).hexdigest(),
             "ownerGrantSha256": fingerprint(grant),
             "ownerInstructionReference": SUCCESSOR_OWNER_INSTRUCTION,
+            "ownerFreezeReceiptSha256": REVIEWED_OWNER_FREEZE_RECEIPT_SHA256,
             "markers": markers, "operations": operations, "release": release}
 
 
@@ -266,7 +296,8 @@ def _readiness_authorization(runtime, job, old_raw, old):
     _require(path.is_file(), "owner_successor_missing")
     _, successor = _read(path)
     fields = {"schemaVersion", "kind", "scope", "previousAuthorizationSha256",
-              "ownerGrantSha256", "ownerInstructionReference", "markers", "operations", "release"}
+              "ownerGrantSha256", "ownerInstructionReference", "ownerFreezeReceiptSha256",
+              "markers", "operations", "release"}
     _require(set(successor) == fields and successor.get("schemaVersion") == 2
              and successor.get("kind") == SUCCESSOR_KIND
              and successor.get("scope") == SUCCESSOR_SCOPE
@@ -274,6 +305,7 @@ def _readiness_authorization(runtime, job, old_raw, old):
              and isinstance(successor.get("ownerGrantSha256"), str)
              and re.fullmatch(r"[a-f0-9]{64}", successor["ownerGrantSha256"])
              and successor.get("ownerInstructionReference") == SUCCESSOR_OWNER_INSTRUCTION
+             and successor.get("ownerFreezeReceiptSha256") == REVIEWED_OWNER_FREEZE_RECEIPT_SHA256
              and successor.get("release") == release
              and successor.get("operations") == (old.get("ownerEvidence") or {}).get("operations")
              and set(successor.get("markers") or {}) == set(TARGETS),

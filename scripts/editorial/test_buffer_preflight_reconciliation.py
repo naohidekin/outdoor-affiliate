@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import buffer_preflight_reconciliation as recovery
-from ledger import fingerprint
+from ledger import canonical, fingerprint
 
 
 NOW = datetime(2026, 11, 29, 12, tzinfo=timezone(timedelta(hours=9)))
@@ -135,7 +135,7 @@ class ReconciliationTests(unittest.TestCase):
     def _successor_grant(self):
         return {"schemaVersion": 1, "kind": recovery.KIND, "scope": recovery.SCOPE,
                 "instructionReference": recovery.SUCCESSOR_OWNER_INSTRUCTION,
-                "instructionSha256": "b" * 64}
+                "instructionSha256": recovery.SUCCESSOR_OWNER_INSTRUCTION_SHA256}
 
     def _reviewed_release(self):
         paths = {"v1/runtime.mjs": self.code_paths[0],
@@ -153,6 +153,20 @@ class ReconciliationTests(unittest.TestCase):
                    "entrypoint": "v2/execute-camp-buffer.mjs",
                    "operationNamespace": "camp-buffer:v1", "claimRoot": str(self.claims),
                    "previousSha256": old, "currentSha256": new}
+        receipt = {"schemaVersion": 1, "kind": recovery.OWNER_FREEZE_KIND,
+                   "ownerInstruction": {
+                       "reference": recovery.SUCCESSOR_OWNER_INSTRUCTION,
+                       "sha256": recovery.SUCCESSOR_OWNER_INSTRUCTION_SHA256},
+                   "paths": {name: str(path) for name, path in paths.items()},
+                   "release": release}
+        self.freeze_receipt = self.owner / "owner-freeze-v2.json"
+        if self.freeze_receipt.exists():
+            self.freeze_receipt.unlink()
+        raw = canonical(receipt).encode()
+        fd = os.open(self.freeze_receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+        self.freeze_sha = hashlib.sha256(raw).hexdigest()
         return paths, release
 
     def test_prepare_apply_archives_bytes_and_cancels_only_exact_holds(self):
@@ -211,7 +225,9 @@ class ReconciliationTests(unittest.TestCase):
         paths, release = self._reviewed_release()
         job = self.jobs[next(iter(recovery.TARGETS))]
         with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
-             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_PATH", self.freeze_receipt), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_SHA256", self.freeze_sha):
             with self.assertRaisesRegex(ValueError, "owner_successor_missing"):
                 recovery.readiness(self.runtime, job, NOW)
         self.assertFalse(any((self.root / "buffer-preflight-reconciliation").glob("*-resume-claim.json")))
@@ -226,7 +242,9 @@ class ReconciliationTests(unittest.TestCase):
                           for job_id, bound in old["markers"].items()}
         cancelled_before = copy.deepcopy(self.runtime.ledger.cancelled)
         with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
-             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_PATH", self.freeze_receipt), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_SHA256", self.freeze_sha):
             successor = recovery.prepare_successor(self.runtime, grant)
             recovery.apply_successor(self.runtime, successor, grant)
             with self.assertRaisesRegex(ValueError, "already_applied"):
@@ -245,9 +263,11 @@ class ReconciliationTests(unittest.TestCase):
         first = next(iter(recovery.TARGETS))
         folder = self.root / "buffer-preflight-reconciliation"
         with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
-             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_PATH", self.freeze_receipt), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_SHA256", self.freeze_sha):
             claim = folder / (first + "-resume-claim.json")
-            write(claim, {"unexpected": True})
+            claim.symlink_to(folder / "missing-claim-target.json")
             with self.assertRaisesRegex(ValueError, "successor_resume_claim_exists"):
                 recovery.prepare_successor(self.runtime, grant)
             claim.unlink()
@@ -269,7 +289,9 @@ class ReconciliationTests(unittest.TestCase):
         grant = self._successor_grant()
         job = self.jobs[next(iter(recovery.TARGETS))]
         with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
-             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_PATH", self.freeze_receipt), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_SHA256", self.freeze_sha):
             successor = recovery.prepare_successor(self.runtime, grant)
             recovery.apply_successor(self.runtime, successor, grant)
             self.assertEqual("buffer_owner_priority_work",
@@ -280,6 +302,15 @@ class ReconciliationTests(unittest.TestCase):
             ready = recovery.readiness(self.runtime, job, NOW)
             self.assertTrue(ready["ready"])
             self.assertEqual(fingerprint(successor), ready["manifestSha256"])
+            frozen = self.freeze_receipt.read_bytes()
+            self.freeze_receipt.write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError, "owner_freeze_receipt_changed"):
+                recovery.readiness(self.runtime, job, NOW)
+            bad_sha = hashlib.sha256(b'{}').hexdigest()
+            with patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_SHA256", bad_sha):
+                with self.assertRaisesRegex(ValueError, "owner_freeze_receipt_invalid"):
+                    recovery.readiness(self.runtime, job, NOW)
+            self.freeze_receipt.write_bytes(frozen)
             self.shared_governor.write_text('{"release":"drift"}')
             with self.assertRaisesRegex(ValueError, "owner_dependency_changed"):
                 recovery.readiness(self.runtime, job, NOW)
@@ -291,7 +322,13 @@ class ReconciliationTests(unittest.TestCase):
         bad_grant = copy.deepcopy(grant)
         bad_grant["instructionReference"] = "codex-thread:other"
         with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
-             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_PATH", self.freeze_receipt), \
+             patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_SHA256", self.freeze_sha):
+            with self.assertRaisesRegex(ValueError, "successor_owner_grant"):
+                recovery.prepare_successor(self.runtime, bad_grant)
+            bad_grant = copy.deepcopy(grant)
+            bad_grant["instructionSha256"] = "c" * 64
             with self.assertRaisesRegex(ValueError, "successor_owner_grant"):
                 recovery.prepare_successor(self.runtime, bad_grant)
             first = next(iter(recovery.TARGETS))
