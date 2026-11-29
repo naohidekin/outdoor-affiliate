@@ -193,11 +193,39 @@ class AccountFence:
                      and old.get('actualAt') == actual_at,
                      'gearman_shared_fence_conflict')
             return old
-        _require(old['phase'] == 'accepted' and old.get('bufferPostId') == buffer_post_id
-                 and isinstance(public_post_id, str) and public_post_id.isdigit()
+        upgrade = (old['phase'] == 'terminal_buffer_reported_sent'
+                   and old.get('bufferPostId') == buffer_post_id
+                   and old.get('reportedPostId') == public_post_id)
+        _require((old['phase'] == 'accepted' and old.get('bufferPostId') == buffer_post_id
+                  or upgrade) and isinstance(public_post_id, str) and public_post_id.isdigit()
                  and _time(actual_at), 'gearman_shared_fence_conflict')
         entry = dict(old, phase='terminal_posted', publicPostId=public_post_id,
                      actualAt=actual_at)
+        state['entries'][index] = entry
+        self._write(state)
+        return entry
+
+    def reported_sent(self, operation_id, buffer_post_id, public_post_id, sent_at, public_url):
+        """End occupancy after exact text/thread readback, without claiming media quality."""
+        state = self.load()
+        index = next((i for i, row in enumerate(state['entries'])
+                      if row['operationId'] == operation_id), None)
+        _require(index is not None, 'gearman_shared_fence_intent_required')
+        old = state['entries'][index]
+        if old['phase'] == 'terminal_buffer_reported_sent':
+            _require(old.get('bufferPostId') == buffer_post_id
+                     and old.get('reportedPostId') == public_post_id
+                     and old.get('sentAt') == sent_at and old.get('publicUrl') == public_url,
+                     'gearman_shared_fence_conflict')
+            return old
+        matched = re.fullmatch(r'https://(?:www\.)?x\.com/[^/]+/status/([1-9][0-9]*)',
+                               public_url or '')
+        _require(old['phase'] == 'accepted' and old.get('bufferPostId') == buffer_post_id
+                 and isinstance(public_post_id, str) and public_post_id.isdigit()
+                 and matched is not None and matched.group(1) == public_post_id
+                 and _time(sent_at), 'gearman_shared_fence_conflict')
+        entry = dict(old, phase='terminal_buffer_reported_sent',
+                     reportedPostId=public_post_id, sentAt=sent_at, publicUrl=public_url)
         state['entries'][index] = entry
         self._write(state)
         return entry

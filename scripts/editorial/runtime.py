@@ -2497,6 +2497,9 @@ class Runtime:
             results.extend({'id': item.get('jobId') or 'deterministic-dispatch',
                             'status': 'attention', 'reason': item['reason']}
                            for item in dispatch.get('blocked', []))
+            results.extend({'id': item.get('jobId') or 'deterministic-dispatch',
+                            'status': 'waiting_dependency', 'reason': item['reason']}
+                           for item in dispatch.get('waiting', []))
         for job in self.ledger.list_jobs():
             try:
                 if job['stage'] == 'approved' and self.config.get('publicationEnabled'):

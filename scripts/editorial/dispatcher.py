@@ -348,8 +348,12 @@ class DeterministicDispatcher:
                             reconciled = isinstance(state, dict) and type(state.get('ready')) is bool
                         except (KeyError, OSError, TypeError, ValueError):
                             pass
-                    if reconciled:
+                    if reconciled and state['ready'] is True:
                         base['actions'].append({'kind': 'publish_buffer_social', 'jobId': job['id']})
+                    elif reconciled:
+                        base.setdefault('waiting', []).append({
+                            'jobId': job['id'],
+                            'reason': state.get('reason', 'buffer_dependency_wait')})
                     else:
                         base['blocked'].append({'jobId': job['id'],
                                                 'reason': 'buffer_publication_requires_reconciliation'})

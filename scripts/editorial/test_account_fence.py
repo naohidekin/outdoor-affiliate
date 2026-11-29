@@ -65,6 +65,43 @@ class AccountFenceTests(unittest.TestCase):
         self.assertEqual(('terminal_posted', '12345', '2026-11-23T03:17:03Z'),
                          (entry['phase'], entry['publicPostId'], entry['actualAt']))
 
+    def test_reported_sent_is_terminal_occupancy_but_never_posted_quality(self):
+        intent = {'operationId': 'camp:' + 'a' * 64, 'route': 'camp',
+                  'account': 'camp_gear_lab', 'channelId': BINDING['channelId'],
+                  'parentCount': 1, 'dueAt': None, 'requestHash': 'b' * 64}
+        self.fence.intent(intent)
+        self.fence.accept(intent['operationId'], 'buffer-1', '2026-11-23T03:17:00Z')
+        self.fence.reported_sent(intent['operationId'], 'buffer-1', '12345',
+                                 '2026-11-23T03:17:03Z',
+                                 'https://x.com/camp/status/12345')
+        entry = self.fence.load()['entries'][0]
+        self.assertEqual('terminal_buffer_reported_sent', entry['phase'])
+        self.assertNotIn('publicPostId', entry)
+        self.assertNotIn('actualAt', entry)
+        with self.assertRaisesRegex(ValueError, 'gearman_shared_fence_conflict'):
+            self.fence.reported_sent(intent['operationId'], 'buffer-2', '12345',
+                                     entry['sentAt'], entry['publicUrl'])
+
+    def test_reported_sent_upgrades_only_after_same_root_is_fully_verified(self):
+        intent = {'operationId': 'camp:' + 'a' * 64, 'route': 'camp',
+                  'account': 'camp_gear_lab', 'channelId': BINDING['channelId'],
+                  'parentCount': 1, 'dueAt': None, 'requestHash': 'b' * 64}
+        self.fence.intent(intent)
+        self.fence.accept(intent['operationId'], 'buffer-1', '2026-11-23T03:17:00Z')
+        self.fence.reported_sent(intent['operationId'], 'buffer-1', '12345',
+                                 '2026-11-23T03:17:03Z',
+                                 'https://x.com/camp/status/12345')
+        with self.assertRaisesRegex(ValueError, 'gearman_shared_fence_conflict'):
+            self.fence.posted(intent['operationId'], 'buffer-1', '99999',
+                              '2026-11-23T03:20:00Z')
+        upgraded = self.fence.posted(intent['operationId'], 'buffer-1', '12345',
+                                     '2026-11-23T03:20:00Z')
+        self.assertEqual('terminal_posted', upgraded['phase'])
+        self.assertEqual(('12345', '2026-11-23T03:17:03Z'),
+                         (upgraded['reportedPostId'], upgraded['sentAt']))
+        self.assertEqual(('12345', '2026-11-23T03:20:00Z'),
+                         (upgraded['publicPostId'], upgraded['actualAt']))
+
     def test_exact_draft_rollback_releases_only_the_accepted_attempt(self):
         intent = {'operationId': 'camp:schedule:' + 'a' * 64, 'route': 'camp',
                   'account': 'camp_gear_lab', 'channelId': BINDING['channelId'],

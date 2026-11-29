@@ -896,6 +896,12 @@ class BufferPublisher:
         _require(post.get('status') == 'sent', 'buffer_post_failed')
         result = self._verify_x(post, proposal, binding)
         if result.get('verified') is not True:
+            if fence is not None and result.get('mainObservationVerified') is True:
+                operation = state.get('scheduleOperation') or 'camp:schedule:' + state['revision']
+                fence.reported_sent(
+                    operation, post['id'], result['mainId'],
+                    _iso(_aware(post.get('sentAt'), 'buffer_sent_at_invalid')),
+                    post.get('externalLink'))
             state.update(phase='unverified', result=result)
             _atomic(marker, state)
             return result
@@ -913,7 +919,7 @@ class BufferPublisher:
         if self.x_client is None or not match:
             return {'status': 'unverified', 'verified': False, 'reason': 'x_readback_unavailable',
                     'bufferPostId': post.get('id'), 'bufferStatus': post.get('status')}
-        main, candidates, reply_ids = None, [], []
+        main, candidates, reply_ids, main_observation = None, [], [], False
         try:
             readback = self.x_client('threadread', {'id': match.group(1)})
             main = readback['main']
@@ -922,6 +928,13 @@ class BufferPublisher:
                 replies = [readback['reply']]
             reply_ids = [item['id'] for item in (replies or [])
                          if isinstance(item, dict) and isinstance(item.get('id'), str)]
+            _require(main.get('id') == match.group(1)
+                     and main.get('authorId') == binding['xAccountId']
+                     and exact_x_text(main, proposal['text'])
+                     and isinstance(main.get('mediaKeys'), list)
+                     and len(main['mediaKeys']) == len(proposal['images'])
+                     and all(isinstance(key, str) and key for key in main['mediaKeys']),
+                     'x_readback_mismatch')
             candidates = [item for item in (replies or []) if
                           item.get('authorId') == binding['xAccountId']
                           and item.get('replyTo') == main.get('id')
@@ -929,11 +942,9 @@ class BufferPublisher:
                           and exact_x_text(item, proposal['replyText'])]
             _require(len(candidates) == 1, 'x_reply_readback_mismatch')
             reply = candidates[0]
+            main_observation = True
             media = self._verify_x_media(readback.get('media'), proposal)
-            ok = (main.get('id') == match.group(1) and main.get('authorId') == binding['xAccountId']
-                  and exact_x_text(main, proposal['text'])
-                  and isinstance(main.get('mediaKeys'), list)
-                  and main['mediaKeys'] == [item['mediaKey'] for item in media])
+            ok = main['mediaKeys'] == [item['mediaKey'] for item in media]
             _require(ok, 'x_readback_mismatch')
         except Exception as error:
             reason = str(error) if str(error) in X_UNVERIFIED_REASONS else 'x_readback_unavailable'
@@ -941,6 +952,8 @@ class BufferPublisher:
                       'bufferPostId': post.get('id'), 'bufferStatus': post.get('status')}
             if isinstance(main, dict) and isinstance(main.get('id'), str):
                 result['mainId'] = main['id']
+            if main_observation:
+                result.update(mainObservationVerified=True, replyId=reply['id'])
             result['replyCandidateIds'] = reply_ids
             return result
         return {'status': 'verified', 'verified': True, 'fingerprint': fingerprint(proposal),

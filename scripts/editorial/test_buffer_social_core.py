@@ -684,18 +684,24 @@ class BufferSocialCoreTests(unittest.TestCase):
             self.runtime.publish_buffer_social(job, now=NOW)
         publisher = Mock(side_effect=AssertionError('publisher must not run'))
         self.runtime.buffer_publisher.schedule_or_check = publisher
+        candidate = self.runtime.ledger.create_candidate(
+            {'slug': 'waiting-must-not-starve', 'title': 'Waiting must not starve'})
+        self.config['generationEnabled'] = True
         gate_now = NOW + timedelta(minutes=2)
         self.runtime.clock = Mock(return_value=gate_now)
         with patch('buffer_preflight_reconciliation.readiness', return_value={
                 'ready': False, 'reason': 'buffer_owner_priority_work'}) as readiness, \
              patch('runtime.collect_daily_metrics', return_value={'status': 'not_due'}), \
              patch.object(self.runtime, '_prepare_existing_improvement', return_value={'status': 'not_due'}), \
-             patch.object(self.runtime, '_post_publication_audits', return_value=[]):
+             patch.object(self.runtime, '_post_publication_audits', return_value=[]), \
+             patch.object(self.runtime, 'produce', return_value={'status': 'completed'}) as produce:
             result = self.runtime.tick()
         self.assertIn({'id': job['id'], 'status': 'waiting_dependency',
                        'reason': 'buffer_owner_priority_work'}, result['results'])
-        self.assertIn({'kind': 'publish_buffer_social', 'jobId': job['id']},
-                      result['dispatch']['actions'])
+        self.assertIn('produce', {item['kind'] for item in result['dispatch']['actions']})
+        self.assertNotIn('publish_buffer_social',
+                         {item['kind'] for item in result['dispatch']['actions']})
+        produce.assert_called_once_with(limit=1)
         publisher.assert_not_called()
         self.assertTrue(all(call.args[2] == gate_now for call in readiness.call_args_list))
         self.assertEqual([18], list(

@@ -8,9 +8,10 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from buffer_publisher import BufferPublisher
+from account_fence import AccountFence
 from ledger import canonical, fingerprint, Ledger
 from test_catalog import PNG
 
@@ -574,6 +575,93 @@ class BufferPublisherTests(unittest.TestCase):
         self.assertEqual(changed['reason'], 'x_media_pixels_mismatch')
         self.assertEqual(changed['mainId'], '111')
         self.assertEqual(changed['replyCandidateIds'], ['222'])
+        self.assertTrue(changed['mainObservationVerified'])
+
+    def test_sent_exact_main_and_reply_terminalizes_fence_despite_media_quality_failure(self):
+        operation = 'camp:schedule:' + self.job['social']['revision']
+        binding = {'organizationId': ORG, 'channelId': CHANNEL, 'xAccountId': ACCOUNT}
+        fence_path = self.root / 'buffer-publications' / ('account-' + ACCOUNT + '.cross-route.json')
+        fence_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fence_path.write_text(json.dumps({'version': 1, 'binding': binding, 'entries': []}) + '\n')
+        fence_path.chmod(0o600)
+        fence = AccountFence(fence_path, binding)
+        fence.intent({'operationId': operation, 'route': 'camp', 'account': 'camp_gear_lab',
+                      'channelId': CHANNEL, 'parentCount': 1, 'dueAt': None,
+                      'requestHash': 'a' * 64})
+        fence.accept(operation, 'buffer-1', DUE)
+        marker = self.root / 'buffer-publications' / 'poll-fixture.json'
+        state = {'revision': self.job['social']['revision'], 'scheduleOperation': operation}
+        post = self.buffer._post(status='sent')
+        post.update(externalLink='https://x.com/camp/status/111',
+                    sentAt='2026-11-16T03:00:03Z')
+        self.fetcher.x_body = b'not-an-image'
+        result = self.publisher._poll_sent(
+            marker, state, post, self.job['social']['proposal'],
+            datetime.fromisoformat(DUE.replace('Z', '+00:00')), binding,
+            datetime(2026, 11, 16, 12, 1, tzinfo=JST), fence=fence)
+        self.assertEqual((False, True, 'x_media_pixels_mismatch'),
+                         (result['verified'], result['mainObservationVerified'], result['reason']))
+        self.assertEqual('unverified', json.loads(marker.read_text())['phase'])
+        entry = fence.load()['entries'][0]
+        self.assertEqual(('terminal_buffer_reported_sent', '111'),
+                         (entry['phase'], entry['reportedPostId']))
+
+    def test_invalid_main_reply_or_thread_fetch_never_reports_sent(self):
+        valid = XFake()("threadread", {"id": "111"})
+        cases = [
+            lambda *_: {**copy.deepcopy(valid),
+                        'main': {**copy.deepcopy(valid['main']), 'authorId': 'other'}},
+            lambda *_: {**copy.deepcopy(valid), 'replies': []},
+            lambda *_: (_ for _ in ()).throw(OSError('read failed')),
+        ]
+        post = self.buffer._post(status='sent')
+        post.update(externalLink='https://x.com/camp/status/111',
+                    sentAt='2026-11-16T03:00:03Z')
+        binding = {'organizationId': ORG, 'channelId': CHANNEL, 'xAccountId': ACCOUNT}
+        (self.root / 'buffer-publications').mkdir(mode=0o700, parents=True, exist_ok=True)
+        for index, reader in enumerate(cases):
+            with self.subTest(index=index):
+                self.publisher.x_client = reader
+                fence = Mock()
+                marker = self.root / 'buffer-publications' / ('invalid-' + str(index) + '.json')
+                result = self.publisher._poll_sent(
+                    marker, {'revision': self.job['social']['revision']}, post,
+                    self.job['social']['proposal'],
+                    datetime.fromisoformat(DUE.replace('Z', '+00:00')), binding,
+                    datetime(2026, 11, 16, 12, 1, tzinfo=JST), fence=fence)
+                self.assertFalse(result.get('mainObservationVerified', False))
+                fence.reported_sent.assert_not_called()
+
+    def test_day_roots_counts_reported_sent_terminal_from_native_root(self):
+        binding = {'organizationId': ORG, 'channelId': CHANNEL, 'xAccountId': ACCOUNT}
+        path = self.root / 'buffer-publications' / ('account-' + ACCOUNT + '.cross-route.json')
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_text(json.dumps({'version': 1, 'binding': binding, 'entries': []}) + '\n')
+        path.chmod(0o600)
+        fence = AccountFence(path, binding)
+        operation = 'camp:schedule:' + self.job['social']['revision']
+        fence.intent({'operationId': operation, 'route': 'camp', 'account': 'camp_gear_lab',
+                      'channelId': CHANNEL, 'parentCount': 1, 'dueAt': None,
+                      'requestHash': 'a' * 64})
+        fence.accept(operation, 'buffer-1', DUE)
+        fence.reported_sent(operation, 'buffer-1', '111', '2026-11-16T02:00:00Z',
+                            'https://x.com/camp/status/111')
+        now = datetime(2026, 11, 16, 12, 1, tzinfo=JST)
+
+        def x_reader(action, payload):
+            if action == 'preflight':
+                return {'userId': ACCOUNT}
+            self.assertEqual('dayroots', action)
+            return {**payload, 'complete': True,
+                    'roots': [{'id': '111', 'createdAt': '2026-11-16T02:00:00Z'}]}
+
+        self.publisher.x_client = x_reader
+        with patch.object(self.publisher, '_buffer_call', return_value=[]):
+            count, observed, _ = self.publisher._day_roots(
+                self.root / 'day-root-marker.json', {}, binding, now.date(), now,
+                fence=fence)
+        self.assertEqual(1, count)
+        self.assertIn(datetime(2026, 11, 16, 11, tzinfo=JST), observed)
 
     def test_x_jpeg_encoding_reproduction_is_exact_and_rejects_wrong_image(self):
         from PIL import Image
