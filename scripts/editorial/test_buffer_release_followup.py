@@ -173,6 +173,14 @@ class ReleaseFollowupTests(unittest.TestCase):
         with sqlite3.connect(self.governor) as db:
             db.execute("INSERT INTO buffer_requests VALUES (?)", (operation,))
 
+    def _ready_claim_fixture(self):
+        manifest = self._prepare_ready_fixture()
+        job = self.runtime.ledger.get_job(next(iter(base.TARGETS)))
+        with sqlite3.connect(self.governor) as db:
+            db.execute("DELETE FROM buffer_work_outbox")
+        self._followup_status()
+        return manifest, job, base.readiness(self.runtime, job, NOW)
+
     def test_prepare_apply_binds_chain_without_mutating_v2_or_runtime_state(self):
         v2_path = self._install_v2()
         self._arm_followup()
@@ -360,7 +368,7 @@ class ReleaseFollowupTests(unittest.TestCase):
         second_ready = base.readiness(self.runtime, second_job, NOW)
         self.assertEqual(fingerprint(manifest), second_ready["manifestSha256"])
         base.claim(self.runtime, second_job, second_ready)
-        with self.assertRaisesRegex(ValueError, "already_applied"):
+        with self.assertRaisesRegex(ValueError, "already_applied|job_state"):
             base.claim(self.runtime, first_job, first_ready)
         with self.assertRaisesRegex(ValueError, "job_state"):
             base.readiness(self.runtime, self.runtime.ledger.get_job(first), NOW)
@@ -398,6 +406,65 @@ class ReleaseFollowupTests(unittest.TestCase):
         self.assertEqual(
             {"ready": False, "reason": "buffer_owner_priority_status_wait"},
             base.readiness(self.runtime, job, NOW))
+
+    def test_claim_revalidates_all_v3_authority_without_writing_on_drift(self):
+        manifest, job, ready = self._ready_claim_fixture()
+        claim = (self.root / "buffer-preflight-reconciliation" /
+                 (job["id"] + "-resume-claim.json"))
+
+        revision = base.TARGETS[job["id"]]
+        marker_path = self.root / "buffer-publications" / (revision + ".json")
+        marker_raw = marker_path.read_bytes()
+        marker = json.loads(marker_raw)
+        marker["bufferRequests"] = 2
+        marker_path.write_text(canonical(marker))
+        with self.assertRaises(ValueError):
+            base.claim(self.runtime, job, ready)
+        self.assertFalse(claim.exists() or claim.is_symlink())
+        marker_path.write_bytes(marker_raw)
+
+        leaf = self.followup_entrypoint
+        leaf_raw = leaf.read_bytes()
+        leaf.write_bytes(leaf_raw + b" ")
+        with self.assertRaises(ValueError):
+            base.claim(self.runtime, job, ready)
+        self.assertFalse(claim.exists() or claim.is_symlink())
+        leaf.write_bytes(leaf_raw)
+
+        freeze_raw = self.followup_freeze.read_bytes()
+        self.followup_freeze.write_bytes(freeze_raw + b" ")
+        with self.assertRaises(ValueError):
+            base.claim(self.runtime, job, ready)
+        self.assertFalse(claim.exists() or claim.is_symlink())
+        self.followup_freeze.write_bytes(freeze_raw)
+
+        with patch.object(base, "OWNER_ENTRYPOINT", self.v2_entrypoint):
+            with self.assertRaises(ValueError):
+                base.claim(self.runtime, job, ready)
+        self.assertFalse(claim.exists() or claim.is_symlink())
+
+        successor_path = (self.root / "buffer-preflight-reconciliation" /
+                          followup.FOLLOWUP_NAME)
+        successor_raw = successor_path.read_bytes()
+        changed = copy.deepcopy(manifest)
+        changed["ownerGrantSha256"] = "0" * 64
+        successor_path.write_text(canonical(changed))
+        with self.assertRaises(ValueError):
+            base.claim(self.runtime, job, ready)
+        self.assertFalse(claim.exists() or claim.is_symlink())
+        successor_path.write_bytes(successor_raw)
+
+        approval = copy.deepcopy(self.runtime.ledger.jobs[job["id"]]["social"]["approval"])
+        self.runtime.ledger.jobs[job["id"]]["social"]["approval"]["request_id"] = "drift"
+        with self.assertRaises(ValueError):
+            base.claim(self.runtime, job, ready)
+        self.assertFalse(claim.exists() or claim.is_symlink())
+        self.runtime.ledger.jobs[job["id"]]["social"]["approval"] = approval
+
+        wrong_ready = {**ready, "manifestSha256": "0" * 64}
+        with self.assertRaisesRegex(ValueError, "claim_authorization"):
+            base.claim(self.runtime, job, wrong_ready)
+        self.assertFalse(claim.exists() or claim.is_symlink())
 
     def test_wrong_owner_grant_and_partial_configuration_fail_closed(self):
         self._install_v2()

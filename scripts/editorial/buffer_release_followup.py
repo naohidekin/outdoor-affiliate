@@ -300,3 +300,10 @@ def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
              and successor.get("release") == release,
              "followup_authorization")
     return successor
+
+
+def claim_authorization(runtime, job):
+    """Revalidate the complete v3 authority immediately before a local claim."""
+    old_raw, old = base._authorization(runtime)
+    v2_raw, v2 = _read_v2(runtime)
+    return readiness_authorization(runtime, job, old_raw, old, v2_raw, v2)

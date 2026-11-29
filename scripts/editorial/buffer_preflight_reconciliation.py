@@ -588,6 +588,11 @@ def readiness(runtime, job, now):
 
 def claim(runtime, job, ready):
     _require(ready.get("ready") is True, "not_ready")
+    from buffer_release_followup import claim_authorization, followup_enabled
+    if followup_enabled():
+        _require(ready.get("manifestSha256")
+                 == fingerprint(claim_authorization(runtime, job)),
+                 "claim_authorization")
     path = runtime.root / "buffer-preflight-reconciliation" / (job["id"] + "-resume-claim.json")
     value = {"schemaVersion": 1, "kind": KIND, "jobId": job["id"],
              "revision": TARGETS[job["id"]], "manifestSha256": ready["manifestSha256"]}
