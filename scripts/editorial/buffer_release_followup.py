@@ -45,11 +45,15 @@ def followup_enabled():
     ))
 
 
+def _expected_owner_grant():
+    return {"schemaVersion": 1, "kind": base.KIND, "scope": base.SCOPE,
+            "instructionReference": FOLLOWUP_OWNER_INSTRUCTION,
+            "instructionSha256": FOLLOWUP_OWNER_INSTRUCTION_SHA256}
+
+
 def _owner_grant(value):
     grant = base._grant(value)
-    _require(grant["instructionReference"] == FOLLOWUP_OWNER_INSTRUCTION
-             and grant["instructionSha256"] == FOLLOWUP_OWNER_INSTRUCTION_SHA256,
-             "owner_grant")
+    _require(grant == _expected_owner_grant(), "owner_grant")
     return grant
 
 
@@ -246,8 +250,8 @@ def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
              == hashlib.sha256(v2_raw).hexdigest()
              and successor.get("previousReleaseSha256")
              == hashlib.sha256(canonical(previous_release).encode()).hexdigest()
-             and isinstance(successor.get("ownerGrantSha256"), str)
-             and re.fullmatch(r"[a-f0-9]{64}", successor["ownerGrantSha256"])
+             and successor.get("ownerGrantSha256")
+             == fingerprint(_expected_owner_grant())
              and successor.get("ownerInstructionReference")
              == FOLLOWUP_OWNER_INSTRUCTION
              and successor.get("ownerFreezeReceiptSha256")

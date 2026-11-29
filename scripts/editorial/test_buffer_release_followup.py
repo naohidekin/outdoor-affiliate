@@ -239,12 +239,20 @@ class ReleaseFollowupTests(unittest.TestCase):
     def test_readiness_rejects_third_target_and_v2_only_when_followup_enabled(self):
         manifest = self._prepare_ready_fixture()
         path = self.root / "buffer-preflight-reconciliation" / followup.FOLLOWUP_NAME
+        old_raw, old, v2_raw, v2 = self._chain()
+        job = self.runtime.ledger.get_job(next(iter(base.TARGETS)))
+
+        tampered = copy.deepcopy(manifest)
+        tampered["ownerGrantSha256"] = "0" * 64
+        path.write_text(canonical(tampered))
+        with self.assertRaisesRegex(ValueError, "followup_authorization"):
+            followup.readiness_authorization(
+                self.runtime, job, old_raw, old, v2_raw, v2)
+
         tampered = copy.deepcopy(manifest)
         tampered["markers"]["third-target"] = copy.deepcopy(
             next(iter(manifest["markers"].values())))
         path.write_text(canonical(tampered))
-        old_raw, old, v2_raw, v2 = self._chain()
-        job = self.runtime.ledger.get_job(next(iter(base.TARGETS)))
         with self.assertRaisesRegex(ValueError, "followup_authorization"):
             followup.readiness_authorization(
                 self.runtime, job, old_raw, old, v2_raw, v2)
