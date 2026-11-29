@@ -63,6 +63,37 @@ def deferred_result(state, now):
     return None
 
 
+def known_rollback_deferred(state):
+    """Recognize only a completed rollback whose exact draft is durably bound."""
+    if not isinstance(state, dict):
+        return False
+    revision = state.get('revision')
+    post_id = state.get('postId')
+    attempt = state.get('scheduleAttempt')
+    operation = state.get('scheduleOperation')
+    readback = state.get('rollbackReadback')
+    result = state.get('result')
+    if (state.get('phase') != 'deferred' or state.get('pending') is not None
+            or state.get('dueAt') is not None or state.get('nextCheckAt') is not None
+            or not isinstance(revision, str) or re.fullmatch(r'[a-f0-9]{64}', revision) is None
+            or not isinstance(post_id, str) or not post_id
+            or type(attempt) is not int or not 2 <= attempt <= 100
+            or not isinstance(readback, dict) or readback.get('id') != post_id
+            or readback.get('status') != 'draft' or not isinstance(result, dict)):
+        return False
+    completed_attempt = attempt - 1
+    expected_operation = ('camp:schedule:' + revision if completed_attempt == 1 else
+                          'camp:schedule:' + revision + ':attempt:' + str(completed_attempt))
+    return (operation == expected_operation
+            and result.get('status') == 'deferred'
+            and result.get('verified') is False
+            and result.get('fingerprint') == revision
+            and result.get('bufferPostId') == post_id
+            and result.get('dueAt') is None
+            and result.get('bufferStatus') == 'draft'
+            and isinstance(result.get('reason'), str))
+
+
 class BufferPublisher:
     """Schedules one approved X thread and later verifies the actual X posts."""
 
@@ -151,6 +182,9 @@ class BufferPublisher:
                 _require(type(enabled) is bool, 'buffer_initial_snapshot_configuration_invalid')
                 if enabled:
                     _require(guarded, 'buffer_initial_snapshot_configuration_invalid')
+                    _require(type(self.settings.get('dedupLookbackDays')) is int
+                             and self.settings['dedupLookbackDays'] == 30,
+                             'buffer_initial_snapshot_configuration_invalid')
                     capability = getattr(self.client, 'initial_snapshot_capability', None)
                     _require(callable(capability) and capability() is True,
                              'buffer_initial_snapshot_capability_wait')
@@ -163,13 +197,26 @@ class BufferPublisher:
             initial_read_mode = state.get('initialReadMode')
             _require(initial_read_mode in (None, 'initial_snapshot_v1'),
                      'buffer_initial_read_mode_invalid')
-            if initial_read_mode == 'initial_snapshot_v1':
+            snapshot_initial_cycle = (
+                initial_read_mode == 'initial_snapshot_v1'
+                and state.get('phase') in ('dedup', 'deferred')
+                and state.get('pending') is None and state.get('postId') is None
+                and state.get('dueAt') is None and state.get('scheduleOperation') is None
+                and state.get('scheduleAttempt', 1) == 1)
+            rollback_resume = known_rollback_deferred(state)
+            if snapshot_initial_cycle:
                 capability = getattr(self.client, 'initial_snapshot_capability', None)
                 _require(callable(capability) and capability() is True,
                          'buffer_initial_snapshot_capability_wait')
                 if (self._is_owner_transport()
                         and state.get('phase') in ('dedup', 'deferred')):
                     self._validate_initial_snapshot_prefix(state)
+            if state.get('phase') == 'deferred' and state.get('pending') is None:
+                if initial_read_mode == 'initial_snapshot_v1':
+                    _require(snapshot_initial_cycle or rollback_resume,
+                             'buffer_defer_marker_invalid')
+                if rollback_resume:
+                    self._validate_rollback_resume(state, proposal, binding)
             if job['stage'] == 'social_scheduled':
                 _require(state.get('phase') in ('scheduled', 'unverified', 'verified')
                          and isinstance(state.get('postId'), str) and state['postId']
@@ -210,7 +257,7 @@ class BufferPublisher:
             initial_pending_posts = []
             initial_history_posts = None
             channel = None
-            if guarded and needs_schedule and initial_read_mode == 'initial_snapshot_v1':
+            if guarded and needs_schedule and snapshot_initial_cycle:
                 lookback = self.settings.get('dedupLookbackDays', 30)
                 _require(isinstance(lookback, int) and 1 <= lookback <= 90,
                          'buffer_dedup_policy_invalid')
@@ -245,10 +292,10 @@ class BufferPublisher:
                     count, observed, occupied = self._day_roots(
                         marker, state, binding, now.astimezone(JST).date(),
                         effective_now(), exclude_id=state.get('postId'), fence=fence,
-                        pending_snapshot=(None if initial_read_mode == 'initial_snapshot_v1'
+                        pending_snapshot=(None if snapshot_initial_cycle
                                           else initial_pending_posts),
                         provided_pending=(initial_pending_posts
-                                          if initial_read_mode == 'initial_snapshot_v1'
+                                          if snapshot_initial_cycle
                                           else None))
                 except Exception:
                     return self._terminal_hold(marker, state, 'buffer_daily_capacity_unverified')
@@ -732,6 +779,24 @@ class BufferPublisher:
         _require(isinstance(floor, int) and 1 <= floor <= 100, 'buffer_mutation_floor_invalid')
         return (isinstance(limits, list) and {item.get('window') for item in limits} ==
                 {900, 86400, 2592000} and all(item.get('remaining', 0) > floor for item in limits))
+
+    def _validate_rollback_resume(self, state, proposal, binding):
+        readback = state['rollbackReadback']
+        _require(readback.get('id') == state.get('postId')
+                 and readback.get('channelId') == binding['channelId']
+                 and readback.get('channelService') == 'twitter'
+                 and readback.get('status') == 'draft'
+                 and self._matches_content(readback, proposal),
+                 'buffer_rollback_resume_invalid')
+        fence = self._account_fence(binding).load()
+        _require(not any(row.get('phase') in ('pending_intent', 'pending_rollback')
+                         for row in fence['entries']),
+                 'buffer_rollback_resume_invalid')
+        operation = state['scheduleOperation']
+        matches = [row for row in fence['entries'] if row.get('operationId') == operation]
+        _require(len(matches) == 1 and matches[0].get('phase') == 'terminal_rolled_back'
+                 and matches[0].get('bufferPostId') == state['postId'],
+                 'buffer_rollback_resume_invalid')
 
     @staticmethod
     def _validate_initial_snapshot_prefix(state):

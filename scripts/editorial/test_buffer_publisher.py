@@ -567,6 +567,22 @@ class BufferPublisherTests(unittest.TestCase):
         self.assertEqual('initial_snapshot_v1',
                          json.loads(self.marker().read_text())['initialReadMode'])
 
+    def test_opt_in_invalid_lookback_stops_before_marker_ordinal_or_api(self):
+        for lookback in (29, 31, True):
+            with self.subTest(lookback=lookback):
+                self.config['buffer'].update(initialSnapshotEnabled=True,
+                                             dailyRootLimit=3,
+                                             dedupLookbackDays=lookback)
+                client = InitialSnapshotBufferFake(self.job)
+                publisher = BufferPublisher(self.config, {}, client=client,
+                                            fetcher=self.fetcher, x_client=XFake())
+                with self.assertRaisesRegex(
+                        ValueError, 'buffer_initial_snapshot_configuration_invalid'):
+                    publisher.schedule_or_check(
+                        self.job, datetime(2026, 11, 16, 11, 0, tzinfo=JST))
+                self.assertFalse(self.marker().exists())
+                self.assertEqual([], client.calls)
+
     def test_opt_in_does_not_upgrade_existing_legacy_marker(self):
         marker = self.marker()
         marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -674,10 +690,49 @@ class BufferPublisherTests(unittest.TestCase):
 
     def test_before_due_returns_pending_without_x_read(self):
         self.schedule()
+        state = json.loads(self.marker().read_text())
+        state['initialReadMode'] = 'initial_snapshot_v1'
+        from social_publisher import _atomic
+        _atomic(self.marker(), state)
+        self.buffer.initial_snapshot_capability = lambda: False
+        calls = copy.deepcopy(self.buffer.calls)
         result = self.publisher.schedule_or_check(
             self.job, datetime(2026, 11, 16, 11, 30, tzinfo=JST))
         self.assertEqual(result['status'], 'pending')
         self.assertFalse(result['verified'])
+        self.assertEqual(calls, self.buffer.calls)
+
+    def test_known_rollback_deferred_state_requires_exact_draft_identity(self):
+        from buffer_publisher import known_rollback_deferred
+        revision = 'a' * 64
+        post = {'id': 'buffer-1', 'status': 'draft'}
+        state = {'revision': revision, 'phase': 'deferred', 'pending': None,
+                 'dueAt': None, 'postId': 'buffer-1',
+                 'scheduleOperation': 'camp:schedule:' + revision,
+                 'scheduleAttempt': 2, 'rollbackReadback': post,
+                 'result': {'status': 'deferred', 'verified': False,
+                            'fingerprint': revision, 'bufferPostId': 'buffer-1',
+                            'dueAt': None, 'bufferStatus': 'draft',
+                            'reason': 'buffer_daily_root_limit',
+                            'nextEligibleAt': '2026-11-17T00:00:00+09:00'}}
+        self.assertTrue(known_rollback_deferred(state))
+        changed = copy.deepcopy(state)
+        changed['rollbackReadback']['id'] = 'other'
+        self.assertFalse(known_rollback_deferred(changed))
+
+    def test_unknown_or_pending_rollback_is_never_known_success(self):
+        from buffer_publisher import known_rollback_deferred
+        revision = 'b' * 64
+        state = {'revision': revision, 'phase': 'deferred',
+                 'pending': {'action': 'saveToDraft'}, 'dueAt': None,
+                 'postId': 'buffer-1', 'scheduleOperation': 'camp:schedule:' + revision,
+                 'scheduleAttempt': 2,
+                 'rollbackReadback': {'id': 'buffer-1', 'status': 'draft'},
+                 'result': {'status': 'deferred', 'verified': False,
+                            'fingerprint': revision, 'bufferPostId': 'buffer-1',
+                            'dueAt': None, 'bufferStatus': 'draft',
+                            'reason': 'buffer_daily_root_limit'}}
+        self.assertFalse(known_rollback_deferred(state))
 
     def test_sent_requires_x_readback_for_verified(self):
         self.schedule()

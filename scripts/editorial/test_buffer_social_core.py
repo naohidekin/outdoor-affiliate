@@ -1268,6 +1268,31 @@ class BufferSocialCoreTests(unittest.TestCase):
             self.assertEqual(1 if phase == 'verified' else 0, publisher.call_count)
             self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
 
+    def test_snapshot_verified_marker_reaches_saved_result_without_new_admission(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        job['stage'] = 'social_scheduled'
+        job['social']['bufferSchedule'] = {
+            'bufferPostId': 'buffer-verified', 'dueAt': NOW.isoformat(),
+            'nextCheckAt': NOW.isoformat(), 'duePolls': 0}
+        self._save(job)
+        marker = (self.runtime.root / 'buffer-publications' /
+                  (job['social']['revision'] + '.json'))
+        atomic(marker, {'revision': job['social']['revision'], 'phase': 'verified',
+                        'initialReadMode': 'initial_snapshot_v1', 'pending': None,
+                        'postId': 'buffer-verified', 'dueAt': NOW.isoformat(),
+                        'bufferRequests': 4, 'sharedRateLimits': [],
+                        'retryAfter': None})
+        self.config['buffer']['initialSnapshotEnabled'] = True
+        publisher = Mock(side_effect=ValueError('saved_verified_reached'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        with patch.object(self.runtime, '_buffer_scheduled_readiness',
+                          side_effect=AssertionError('verified is local')):
+            with self.assertRaisesRegex(ValueError, 'saved_verified_reached'):
+                self.runtime.publish_buffer_social(job, now=NOW)
+        publisher.assert_called_once()
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
     def test_non_target_dedup_marker_never_enters_legacy_recovery_or_replays(self):
         from unittest.mock import Mock, patch
         job, period = self._owner_not_sent_fixture()

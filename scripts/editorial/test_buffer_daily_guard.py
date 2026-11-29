@@ -343,6 +343,11 @@ class DailyGuardTests(unittest.TestCase):
             return result
         self.buffer.pending_posts = full
         self.assertEqual('deferred', self.schedule()['status'])
+        state = json.loads(self.marker().read_text())
+        state['initialReadMode'] = 'initial_snapshot_v1'
+        from social_publisher import _atomic
+        _atomic(self.marker(), state)
+        self.buffer.initial_snapshot_capability = lambda: False
         self.buffer.pending_posts = original_pending
         original_post = self.buffer._post
         def next_day(status=None):
@@ -362,6 +367,54 @@ class DailyGuardTests(unittest.TestCase):
         self.assertEqual('terminal_rolled_back', next(r for r in rows if ':attempt:' not in r['operationId'] and r['operationId'].startswith('camp:schedule:'))['phase'])
         second = next(r for r in rows if r['operationId'].endswith(':attempt:2'))
         self.assertEqual(('terminal_posted', '111'), (second['phase'], second['publicPostId']))
+
+    def test_snapshot_mode_rejects_changed_rollback_draft_before_buffer(self):
+        original_pending = self.buffer.pending_posts
+        def full(*args):
+            result = original_pending(*args)
+            if self.buffer.status == 'scheduled':
+                result += [self.reservation(str(i)) for i in range(3)]
+            return result
+        self.buffer.pending_posts = full
+        self.assertEqual('deferred', self.schedule()['status'])
+        state = json.loads(self.marker().read_text())
+        state['initialReadMode'] = 'initial_snapshot_v1'
+        state['rollbackReadback']['text'] = 'changed'
+        from social_publisher import _atomic
+        _atomic(self.marker(), state)
+        self.buffer.initial_snapshot_capability = lambda: False
+        calls = copy.deepcopy(self.buffer.calls)
+
+        with self.assertRaisesRegex(ValueError, 'buffer_rollback_resume_invalid'):
+            self.at(self.job, datetime(2026, 11, 17, 11, tzinfo=JST))
+
+        self.assertEqual(calls, self.buffer.calls)
+
+    def test_snapshot_mode_known_rollback_with_insufficient_remaining_budget_defers_api_zero(self):
+        original_pending = self.buffer.pending_posts
+        def full(*args):
+            result = original_pending(*args)
+            if self.buffer.status == 'scheduled':
+                result += [self.reservation(str(i)) for i in range(3)]
+            return result
+        self.buffer.pending_posts = full
+        self.assertEqual('deferred', self.schedule()['status'])
+        state = json.loads(self.marker().read_text())
+        self.assertEqual(10, state['bufferRequests'])
+        state['initialReadMode'] = 'initial_snapshot_v1'
+        from social_publisher import _atomic
+        _atomic(self.marker(), state)
+        self.buffer.initial_snapshot_capability = lambda: False
+        calls = copy.deepcopy(self.buffer.calls)
+
+        result = self.at(self.job, datetime(2026, 11, 17, 11, tzinfo=JST))
+
+        self.assertEqual('deferred', result['status'])
+        self.assertEqual('buffer_daily_guard_budget_hold', result['reason'])
+        self.assertEqual(calls, self.buffer.calls)
+        saved = json.loads(self.marker().read_text())
+        self.assertEqual(10, saved['bufferRequests'])
+        self.assertIsNone(saved['pending'])
 
     def test_due_day_tomorrow_uses_reservations_and_not_future_native(self):
         original = self.buffer._post

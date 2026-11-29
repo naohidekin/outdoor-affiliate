@@ -48,7 +48,11 @@ REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT = None
 REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS = None
 REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256 = None
 INITIAL_SNAPSHOT_CONTRACT_SHA256 = (
-    "e8e92abdbc25ce191c51e0ebe752bd0ae861ddacd753709fcb2d1bcf9fb8f842")
+    "cbecdacb6576218f744c0dd8a82e9b2ea4002d9adea1a80ec1b3bf853912e8fe")
+INITIAL_SNAPSHOT_REQUIRED_SOURCE_ROLES = frozenset({
+    "entrypoint", "contract", "runtime", "authority", "query",
+    "sanitizer", "receipt", "claim", "governor", "transport",
+})
 
 
 class BufferOwnerOAuthError(ValueError):
@@ -114,7 +118,7 @@ class BufferOwnerOAuthClient:
         if (not isinstance(entrypoint, Path) or not entrypoint.is_absolute()
                 or not isinstance(paths, dict) or len(paths) < 2
                 or not isinstance(hashes, dict) or set(paths) != set(hashes)
-                or not {"entrypoint", "contract"}.issubset(paths)
+                or set(paths) != INITIAL_SNAPSHOT_REQUIRED_SOURCE_ROLES
                 or hashes.get("contract") != INITIAL_SNAPSHOT_CONTRACT_SHA256
                 or any(not isinstance(name, str) or not isinstance(path, Path)
                        for name, path in paths.items())

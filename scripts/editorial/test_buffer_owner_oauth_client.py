@@ -223,13 +223,12 @@ class BufferOwnerOAuthClientTests(unittest.TestCase):
             owner_home = Path(temporary)
             root = owner_home / "x-auto-poster"
             root.mkdir()
-            entrypoint = root / "execute.mjs"
-            dependency = root / "runtime.mjs"
-            entrypoint.write_bytes(b"entrypoint")
-            dependency.write_bytes(b"dependency")
-            for path in (entrypoint, dependency):
+            paths = {role: root / (role + ".mjs")
+                     for role in owner.INITIAL_SNAPSHOT_REQUIRED_SOURCE_ROLES}
+            for role, path in paths.items():
+                path.write_bytes(role.encode())
                 path.chmod(0o600)
-            paths = {"entrypoint": entrypoint, "contract": dependency}
+            entrypoint = paths["entrypoint"]
             hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest()
                       for name, path in paths.items()}
             with patch.object(owner, "ENTRYPOINT", str(entrypoint)), \
@@ -240,8 +239,19 @@ class BufferOwnerOAuthClientTests(unittest.TestCase):
                     patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS", paths), \
                     patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256", hashes):
                 self.assertTrue(BufferOwnerOAuthClient.initial_snapshot_capability())
-                dependency.write_bytes(b"changed")
+                paths["runtime"].write_bytes(b"changed")
                 self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
+                paths["runtime"].write_bytes(b"runtime")
+
+                missing_paths = dict(paths)
+                missing_hashes = dict(hashes)
+                missing_paths.pop("query")
+                missing_hashes.pop("query")
+                with patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS",
+                                  missing_paths), patch.object(
+                                      owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256",
+                                      missing_hashes):
+                    self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
 
     def test_initial_snapshot_capability_malformed_review_config_fails_closed(self):
         import buffer_owner_oauth_client as owner

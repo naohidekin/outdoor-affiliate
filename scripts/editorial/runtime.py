@@ -3235,9 +3235,10 @@ class Runtime:
         snapshot_opt_in = settings.get('initialSnapshotEnabled', False)
         if type(snapshot_opt_in) is not bool:
             raise ValueError('buffer_initial_snapshot_configuration_invalid')
-        snapshot_mode = (first_schedule and snapshot_opt_in
-                         or before.get('initialReadMode') == 'initial_snapshot_v1')
-        if snapshot_mode:
+        snapshot_start = first_schedule and snapshot_opt_in
+        snapshot_continue = (initial_continuation
+                             and before.get('initialReadMode') == 'initial_snapshot_v1')
+        if snapshot_start or snapshot_continue:
             if (not isinstance(admission, dict)
                     or admission.get('accepted') is not True
                     or admission.get('wait') is True):
@@ -3478,9 +3479,14 @@ class Runtime:
                  and before.get('approvalRequestId') == approval.get('request_id')
                  and type(before.get('requestCount')) is int
                  and before['requestCount'] >= 1)
-        if not valid:
-            raise ValueError('buffer_publication_requires_reconciliation')
-        return True
+        if valid:
+            return True
+        from buffer_publisher import known_rollback_deferred
+        if (known_rollback_deferred(before)
+                and before.get('jobId') == current.get('id')
+                and before.get('approvalRequestId') == approval.get('request_id')):
+            return False
+        raise ValueError('buffer_publication_requires_reconciliation')
 
     def _buffer_admission_snapshot_refresh(self, admission):
         if (not isinstance(admission, dict) or admission.get('armed') is not True
@@ -3533,6 +3539,7 @@ class Runtime:
                     'phase': None, 'preflightAt': None, 'nextCheckAt': None, 'polls': None,
                     'pending': None, 'jobId': None,
                     'approvalRequestId': None, 'postId': None, 'scheduleOperation': None,
+                    'dueAt': None, 'scheduleAttempt': None, 'rollbackReadback': None,
                     'initialReadMode': None,
                     'ownerTransportReceipts': []}
         if marker.is_symlink() or marker.stat().st_mode & 0o777 != 0o600:
@@ -3556,6 +3563,9 @@ class Runtime:
                 'approvalRequestId': state.get('approvalRequestId'),
                 'postId': state.get('postId'),
                 'scheduleOperation': state.get('scheduleOperation'),
+                'dueAt': state.get('dueAt'),
+                'scheduleAttempt': state.get('scheduleAttempt'),
+                'rollbackReadback': copy.deepcopy(state.get('rollbackReadback')),
                 'initialReadMode': initial_read_mode,
                 'ownerTransportReceipts': copy.deepcopy(state.get('ownerTransportReceipts', [])),
                 'revision': revision, 'result': copy.deepcopy(state.get('result'))}
