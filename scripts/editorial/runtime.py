@@ -3384,9 +3384,8 @@ class Runtime:
         purpose = None
         calls = None
         if initial_continuation:
-            return {'accepted': False, 'armed': True,
-                    'initialContinuation': True}
-        if (before.get('markerExists') is False
+            purpose, calls = 'initial_schedule', 8
+        elif (before.get('markerExists') is False
                 and before.get('phase') is None and before.get('pending') is None
                 and current.get('stage') == 'social_approved'):
             purpose, calls = 'initial_schedule', 8

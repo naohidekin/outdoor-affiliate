@@ -1399,6 +1399,8 @@ class BufferSocialCoreTests(unittest.TestCase):
 
         readiness.reset_mock()
         readiness.return_value = {'ready': False, 'reason': 'buffer_owner_headroom_wait'}
+        # A refused/unavailable advisory call still falls through to the common gate.
+        hint.upsert_ok = False
         period = self.runtime.ledger.production_schedule.period_key(eligible)
         with unittest.mock.patch('buffer_preflight_reconciliation.status_observed_after',
                                  return_value={'ready': True}) as status_after:
@@ -1408,11 +1410,39 @@ class BufferSocialCoreTests(unittest.TestCase):
         status_after.assert_called_once_with(self.runtime._buffer_last_attempt_completed_at)
         readiness.assert_called_once()
         self.assertEqual(1, adapter.calls)
-        self.assertEqual(1, len(hint.upserts))
+        self.assertEqual(2, len(hint.upserts))
+        self.assertEqual(('initial_schedule', 8), hint.upserts[-1][1:3])
         self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
+        # An accepted collecting ticket is itself a local wait, never execution authority.
+        hint.upsert_ok = True
+        hint.wait = True
+        readiness.reset_mock()
+        readiness.side_effect = AssertionError('collecting cannot reach headroom execution gate')
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_admission_wait'},
+                         self.runtime.publish_buffer_social(job, now=eligible))
+        self.assertEqual(3, len(hint.upserts))
+        self.assertEqual(1, adapter.calls)
+        readiness.assert_not_called()
+
+        hint.wait = False
+        readiness.side_effect = None
+        readiness.return_value = {'ready': False, 'reason': 'buffer_owner_headroom_wait'}
+        with unittest.mock.patch.object(self.runtime.ledger, 'inspect_buffer_requests',
+                                        return_value={'limit': 60, 'remaining': 15,
+                                                      'retryAfterUntil': None,
+                                                      'reservations': {}}):
+            self.assertEqual({'status': 'waiting_dependency',
+                              'reason': 'buffer_owner_headroom_wait'},
+                             self.runtime.publish_buffer_social(job, now=eligible))
+        self.assertEqual(3, len(hint.upserts))
+        self.assertEqual(1, adapter.calls)
 
         self.runtime.buffer_admission_client = None
         readiness.reset_mock()
+        readiness.side_effect = None
+        readiness.return_value = {'ready': False, 'reason': 'buffer_owner_headroom_wait'}
         self.assertEqual({'status': 'waiting_dependency',
                           'reason': 'buffer_owner_headroom_wait'},
                          self.runtime.publish_buffer_social(job, now=eligible))
