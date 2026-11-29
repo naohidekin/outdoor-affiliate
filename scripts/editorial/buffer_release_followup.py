@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 
 import buffer_preflight_reconciliation as base
 from ledger import canonical, fingerprint
@@ -174,6 +175,15 @@ def _operations(old):
     return operations
 
 
+def _require_owner_claim_root():
+    try:
+        valid = (base.CLAIM_ROOT.is_dir() and not base.CLAIM_ROOT.is_symlink()
+                 and stat.S_IMODE(base.CLAIM_ROOT.stat().st_mode) == 0o700)
+    except OSError:
+        valid = False
+    _require(valid, "owner_claim_root")
+
+
 def _exact_target_marker(runtime, old, job_id, operation, *, require_no_claim):
     job = runtime.ledger.get_job(job_id)
     proposal = (job.get("social") or {}).get("proposal")
@@ -185,6 +195,7 @@ def _exact_target_marker(runtime, old, job_id, operation, *, require_no_claim):
     expected = base._operation(job_id, base.TARGETS[job_id],
                                marker["approvalRequestId"])
     _require(operation == expected, "authorization")
+    _require_owner_claim_root()
     base._no_owner_effects([operation])
     return {**marker, "operationId": operation}
 

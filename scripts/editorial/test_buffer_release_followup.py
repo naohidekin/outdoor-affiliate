@@ -466,6 +466,41 @@ class ReleaseFollowupTests(unittest.TestCase):
             base.claim(self.runtime, job, wrong_ready)
         self.assertFalse(claim.exists() or claim.is_symlink())
 
+    def test_v3_rejects_missing_symlink_dangling_or_public_owner_claim_root(self):
+        self._install_v2()
+        self._arm_followup()
+        folder = self.root / "buffer-preflight-reconciliation"
+        before = sorted(path.name for path in folder.iterdir())
+
+        self.claims.rmdir()
+        with self.assertRaisesRegex(ValueError, "owner_claim_root"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        self.claims.mkdir(mode=0o700)
+
+        target = self.owner / "alternate-claims"
+        target.mkdir(mode=0o700)
+        self.claims.rmdir()
+        self.claims.symlink_to(target, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "owner_claim_root"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        self.claims.unlink()
+        target.rmdir()
+        self.claims.mkdir(mode=0o700)
+
+        self.claims.rmdir()
+        self.claims.symlink_to(self.owner / "missing-claims", target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "owner_claim_root"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        self.claims.unlink()
+        self.claims.mkdir(mode=0o700)
+
+        self.claims.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "owner_claim_root"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        self.claims.chmod(0o700)
+
+        self.assertEqual(before, sorted(path.name for path in folder.iterdir()))
+
     def test_wrong_owner_grant_and_partial_configuration_fail_closed(self):
         self._install_v2()
         self._arm_followup()
