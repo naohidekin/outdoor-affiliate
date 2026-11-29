@@ -9,6 +9,7 @@ import sqlite3
 from urllib.parse import quote
 from ledger import valid_review, SCOPE
 from reporting import _atomic
+from attention_presentation import INTERNAL_REASONS, SOCIAL_RECONCILIATION_REASONS
 
 JST = timezone(timedelta(hours=9))
 
@@ -27,7 +28,7 @@ def _failure_item(job, reason, *, stage=None, input_key=None, global_failure=Fal
         'jobId': None if global_failure else job.get('id'),
         'title': ('制作候補の調査段階' if global_failure else
                   re.sub(r'[<>\r\n]', ' ', str((job.get('theme') or {}).get('title')
-                                                or job.get('id') or '記事'))[:120]),
+                                                or '記事'))[:120]),
         'stage': _safe(stage or job.get('stage') or 'research'),
         'revision': _safe(job.get('revision'), 'none'),
         'inputKey': _safe(input_key or error.get('inputKey') or error.get('stageKey'), 'none'),
@@ -38,6 +39,8 @@ def _failure_item(job, reason, *, stage=None, input_key=None, global_failure=Fal
 
 def _next_step(reason):
     reason = reason.lower()
+    if reason in SOCIAL_RECONCILIATION_REASONS:
+        return 'X投稿の結果を照合し、確認前には再投稿しません。'
     if any(token in reason for token in ('source','product','image','link','affiliate')):
         target = '商品・画像・リンク証跡'
     elif any(token in reason for token in ('model','timeout','deadline','transport')):
@@ -49,11 +52,6 @@ def _next_step(reason):
     else:
         target = '入力・証跡・stage状態'
     return f'{target}を手動確認し、自動再試行せず明示的に再開します。'
-
-
-def _social_route(buffer_posting_enabled):
-    return ('SNSは別の本人対象版承認後にBuffer予約、予約後はX実投稿を確認。直接X投稿は停止中。'
-            if buffer_posting_enabled else 'SNSは別承認、X投稿は停止中です。')
 
 
 def _failures(jobs, period, results, now):
@@ -113,32 +111,43 @@ def _notify_failures(root, period, failures, send, now, cost_text,
         try: previous = json.loads(marker.read_text())
         except (ValueError,OSError): previous = {'status':'unknown'}
         return {'status':'blocked','healthStatus':'blocked','period':period,
-                'notificationStatus':('verified' if previous.get('status')=='verified' else 'unknown'),
+                'notificationStatus':(previous['status'] if previous.get('status') in ('verified','internal_only') else 'unknown'),
                 'handledAttentionJobIds':handled_ids,'handledGlobalReasons':global_reasons}
-    lines = ['【制作枠の中断確認】'+period+'開始',
-             f'観測時刻: {now.astimezone(JST):%Y/%m/%d %H:%M} JST']
-    next_actions = []
-    for item in failures:
-        target = item['title'] + (f'（{item["jobId"]}）' if item['jobId'] else '')
-        action = _next_step(item['rawReason'])
-        next_actions.append({'jobId':item['jobId'],'stage':item['stage'],'action':action})
-        lines += [f'・対象: {target}／stage {item["stage"]}',
-                  f'  観測事実: {item["reason"]}で停止',
-                  f'  原因: 確認済み事実は停止ゲート {item["reason"]}。根本原因は未確定です。',
-                  '  次の対応: '+action]
-    lines += ['品質基準とモデル予算上限は維持し、自動で引き上げません。',
-              '公開は本人承認後です。' + _social_route(buffer_posting_enabled)]
+    private_reasons = INTERNAL_REASONS | SOCIAL_RECONCILIATION_REASONS
+    external = [item for item in failures if item['rawReason'] not in private_reasons]
+    actions = [{'jobId':item['jobId'],'stage':item['stage'],'action':_next_step(item['rawReason'])}
+               for item in failures]
+    def public_reason(reason):
+        lowered = reason.lower()
+        if any(x in lowered for x in ('source','product','image','link','affiliate')):
+            return '商品情報や購入先の確認が必要です。'
+        if any(x in lowered for x in ('model','timeout','deadline','transport')):
+            return '制作処理の完了を確認できていません。'
+        if any(x in lowered for x in ('render','readback')):
+            return '記事の表示を確認できていません。'
+        if any(x in lowered for x in ('delivery','slack','receipt')):
+            return '確認用の内容が届いたか確認できていません。'
+        return '制作が止まった原因を確認中です。'
+    text = ''
+    if external:
+        first = external[0]
+        title = first['title'] if first['title'] != first['jobId'] else '記事'
+        more = f'ほか{len(external)-1}件' if len(external)>1 else ''
+        text = f'【制作の確認】{title[:42]}{more}。\n{public_reason(first["rawReason"])}\nこちらで確認します。操作は不要です。'
     try:
         usage = cost_text() if callable(cost_text) else cost_text
         if not isinstance(usage,str) or not usage.strip(): raise ValueError()
     except Exception: usage = '使用量・費用・予算残量: 未取得'
-    text = '\n'.join(lines)+'\n\n'+usage
-    text_hash = hashlib.sha256(text.encode()).hexdigest()
-    receipt = {'status':'in_flight','period':period,'at':now.isoformat(),'failures':identity,
-               'reportedCostText':usage,'nextActions':next_actions,
+    text_hash = hashlib.sha256(text.encode()).hexdigest() if text else None
+    receipt = {'status':'in_flight' if text else 'internal_only','period':period,'at':now.isoformat(),
+               'failures':identity,'reportedCostText':usage,'nextActions':actions,
                'expectedText':text,'textHash':text_hash}
     with os.fdopen(fd,'w') as f:
         json.dump(receipt,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
+    if not text:
+        return {'status':'blocked','healthStatus':'blocked','period':period,
+                'notificationStatus':'internal_only','handledAttentionJobIds':handled_ids,
+                'handledGlobalReasons':global_reasons}
     try:
         delivered = send(text)
         receipt['status'] = ('verified' if isinstance(delivered,dict) and delivered.get('verified') is True
@@ -237,14 +246,11 @@ def verify_period(root, jobs, period, scope, send, *, now=None, cost_text='', re
         try: previous = json.loads(marker.read_text())
         except (ValueError,OSError): return {'status':'requires_reconciliation','period':period}
         return {'status':'verified' if previous.get('status')=='verified' else 'requires_reconciliation','period':period}
-    titles = ['・'+re.sub(r'[<>\r\n]',' ',str(j.get('theme',{}).get('title') or j['id']))[:180] for j in selected]
     try:
         usage = cost_text() if callable(cost_text) else cost_text
         if not isinstance(usage,str) or not usage.strip(): raise ValueError()
     except Exception: usage = '使用量・費用・予算残量: 未取得'
-    text = ('【制作枠の到達確認】'+period+'開始\n3記事の品質審査とSlack対象版の送達を確認しました。\n'
-        +'\n'.join(titles)+'\n公開は本人承認後です。本人既読・承認は送達成功と区別します。'
-        +'\n'+_social_route(buffer_posting_enabled)+'\n\n'+usage)
+    text = '【制作状況】3本の確認用カードを送付済みです。\n公開する場合は、各カードの「公開する」を押してください。'
     text_hash = hashlib.sha256(text.encode()).hexdigest()
     receipt = {'status':'in_flight','period':period,'at':now.isoformat(),'articles':confirmed,
                'reportedCostText':usage,'expectedText':text,'textHash':text_hash}

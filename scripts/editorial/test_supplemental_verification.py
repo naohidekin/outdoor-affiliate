@@ -66,9 +66,9 @@ class SupplementalVerificationTests(unittest.TestCase):
         ready = self.verify(); self.verify()
         self.assertEqual('verified',ready['status'])
         self.assertEqual(3,len(self.sent))
-        self.assertTrue(all('本文・画像を含む対象版' in text for text in self.sent))
-        self.assertTrue(all('使用画像・PC/スマホ表示・楽天/Amazon購入導線' in text for text in self.sent))
-        self.assertTrue(all('本人承認ではありません' in text for text in self.sent))
+        self.assertTrue(all(len(text)<=120 for text in self.sent))
+        self.assertTrue(all('追加batch費用fixture' not in text for text in self.sent))
+        self.assertIn('「公開する」', self.sent[-1])
         receipt = json.loads((self.root/'supplemental-verifications'/
                               'apparel-2026-11-16-ready.json').read_text())
         self.assertEqual('追加batch費用fixture',receipt['reportedCostText'])
@@ -92,8 +92,8 @@ class SupplementalVerificationTests(unittest.TestCase):
         first = self.verify(jobs); second = self.verify(jobs)
         self.assertEqual('blocked',first['status']); self.assertEqual('blocked',second['status'])
         self.assertEqual(1,len(self.sent))
-        self.assertIn('本文・商品画像の確認',self.sent[0])
-        self.assertIn('追加batch費用fixture',self.sent[0])
+        self.assertIn('操作は不要',self.sent[0])
+        self.assertNotIn('追加batch費用fixture',self.sent[0])
         self.assertEqual(['extra-1'],first['handledAttentionJobIds'])
 
     def test_source_hold_uses_existing_notice_without_duplicate(self):
@@ -102,7 +102,7 @@ class SupplementalVerificationTests(unittest.TestCase):
                            {'slot':3,'status':'source_hold','reason':'apparel_identity_invalid'}]}
         result = self.verify(jobs=[],source_state=source)
         self.assertEqual('source_hold',result['status'])
-        self.assertEqual('existing_source_notice',result['notificationStatus'])
+        self.assertEqual('internal_only',result['notificationStatus'])
         self.assertEqual([],self.sent)
 
 

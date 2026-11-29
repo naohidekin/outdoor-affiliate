@@ -103,10 +103,9 @@ class RuntimeBudgetTests(unittest.TestCase):
         with patch('usage_cost_report.usage_cost_summary', return_value='TASK_ONLY_COST_AND_BUDGET') as summary:
             runtime._flush_budget_notifications()
         hold = next(text for text in f.slack.notices if '工程保留' in text)
-        self.assertIn('原因（確定）',hold)
-        self.assertIn('TASK_ONLY_COST_AND_BUDGET',hold)
-        self.assertEqual('2026-11-20',summary.call_args.kwargs['period_key'])
-        self.assertEqual('production',summary.call_args.kwargs['kind'])
+        self.assertIn('上限に達した',hold)
+        self.assertNotIn('TASK_ONLY_COST_AND_BUDGET',hold)
+        summary.assert_not_called()
 
     def test_requested_period_failure_has_one_detailed_notice_without_generic_duplicate(self):
         from datetime import datetime
@@ -125,5 +124,5 @@ class RuntimeBudgetTests(unittest.TestCase):
         self.assertEqual('blocked',result['productionVerification']['status'])
         self.assertEqual('attention',result['status'])
         self.assertEqual(1,len(f.slack.notices))
-        self.assertIn('TASK_COST_AND_REMAINING',f.slack.notices[0])
+        self.assertNotIn('TASK_COST_AND_REMAINING',f.slack.notices[0])
         self.assertEqual([],f.writes)

@@ -41,7 +41,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual('verified',self.run_check()['status'])
         self.assertEqual('verified',self.run_check()['status'])
         self.assertEqual(1,len(self.sent))
-        self.assertIn('公開は本人承認後',self.sent[0])
+        self.assertIn('「公開する」',self.sent[0])
         self.assertFalse(any(j.get('approval') for j in self.jobs))
 
     def test_supplemental_batch_is_outside_regular_exact_three_verification(self):
@@ -62,10 +62,9 @@ class VerificationTests(unittest.TestCase):
         result = self.run_check(send=delivery, cost_text='このタスクの使用量・費用：fixture',
                                 buffer_posting_enabled=True)
         self.assertEqual('verified', result['status'])
-        route = ('SNSは別の本人対象版承認後にBuffer予約、予約後はX実投稿を確認。'
-                 '直接X投稿は停止中。')
-        self.assertIn(route, self.sent[0])
-        self.assertNotIn('SNSは別承認、X投稿は停止中です。', self.sent[0])
+        self.assertIn('「公開する」', self.sent[0])
+        self.assertNotIn('fixture', self.sent[0])
+        self.assertLessEqual(len(self.sent[0]), 120)
         receipt = json.loads((self.root/'production-verifications'/
                               '2026-11-20-slack-ready.json').read_text())
         self.assertEqual('このタスクの使用量・費用：fixture', receipt['reportedCostText'])
@@ -110,10 +109,11 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual([], result['handledGlobalReasons'])
         self.assertEqual(1, len(self.sent))
         text = self.sent[0]
-        for expected in ('article-0', 'source_validation_failed', '確認済み事実',
-                         '商品・画像・リンク証跡', '自動再試行せず', '使用量：fixture', '公開は本人承認後',
-                         'X投稿は停止中'):
-            self.assertIn(expected, text)
+        self.assertIn('商品情報や購入先の確認', text)
+        self.assertIn('操作は不要', text)
+        for internal in ('article-0','source_validation_failed','fixture','source-v2'):
+            self.assertNotIn(internal, text)
+        self.assertLessEqual(len(text), 120)
         self.assertEqual('blocked', self.run_check(jobs)['status'])
         self.assertEqual(1, len(self.sent))
 
@@ -121,10 +121,8 @@ class VerificationTests(unittest.TestCase):
         jobs = copy.deepcopy(self.jobs)
         jobs[0].update(stage='error', error={'reason':'source_validation_failed'})
         self.run_check(jobs, buffer_posting_enabled=True)
-        self.assertIn(
-            'SNSは別の本人対象版承認後にBuffer予約、予約後はX実投稿を確認。直接X投稿は停止中。',
-            self.sent[0])
-        self.assertNotIn('SNSは別承認、X投稿は停止中です。', self.sent[0])
+        self.assertIn('操作は不要', self.sent[0])
+        self.assertNotIn('fixture', self.sent[0])
         marker = next((self.root/'production-verifications'/'2026-11-20-failures').glob('*.json'))
         receipt = json.loads(marker.read_text())
         self.assertEqual('使用量：fixture', receipt['reportedCostText'])
@@ -153,7 +151,7 @@ class VerificationTests(unittest.TestCase):
         first = self.run_check(jobs=[], results=results)
         self.assertEqual('blocked', first['status'])
         self.assertEqual([raw], first['handledGlobalReasons'])
-        self.assertIn('モデル応答・timeout記録', self.sent[0])
+        self.assertIn('制作処理の完了を確認できていません', self.sent[0])
         self.assertNotIn(raw, self.sent[0])
         self.assertEqual([], first['handledAttentionJobIds'])
         self.assertIn('制作候補の調査段階', self.sent[0])
@@ -168,7 +166,7 @@ class VerificationTests(unittest.TestCase):
         jobs[0]['error'] = {'reason':'model_stage_failed'}
         result = self.run_check(jobs, cost_text=lambda: (_ for _ in ()).throw(ValueError('no cost')))
         self.assertEqual('blocked', result['status'])
-        self.assertIn('使用量・費用・予算残量: 未取得', self.sent[0])
+        self.assertNotIn('使用量・費用・予算残量', self.sent[0])
 
     def test_render_and_delivery_failures_get_only_specific_manual_checks(self):
         jobs = copy.deepcopy(self.jobs)
@@ -176,8 +174,9 @@ class VerificationTests(unittest.TestCase):
         jobs[1].update(stage='held', error={'reason':'delivery_receipt_unknown'})
         result = self.run_check(jobs)
         self.assertEqual('blocked', result['status'])
-        self.assertIn('renderer出力・readback', self.sent[0])
-        self.assertIn('送達receipt・対象scope', self.sent[0])
+        self.assertIn('記事の表示を確認できていません', self.sent[0])
+        self.assertIn('ほか1件', self.sent[0])
+        self.assertNotIn('readback', self.sent[0])
 
     def test_changed_failure_notifies_and_repaired_three_ready_gets_success_receipt(self):
         jobs = copy.deepcopy(self.jobs)
@@ -244,3 +243,22 @@ class VerificationTests(unittest.TestCase):
         marker = next((self.root/'production-verifications'/'2026-11-20-failures').glob('*.json'))
         receipt = json.loads(marker.read_text())
         self.assertEqual('使用量・費用・予算残量: 未取得', receipt['reportedCostText'])
+
+    def test_social_publication_unknown_stays_internal_and_preserves_dedupe(self):
+        jobs = copy.deepcopy(self.jobs)
+        jobs[0].update(stage='social_scheduled')
+        results = [{'id':jobs[0]['id'], 'status':'attention',
+                    'reason':'buffer_publication_requires_reconciliation'}]
+        raw = 'owner_oneoff:opaque:polish stage別: 134回'
+        first = self.run_check(jobs, results=results, cost_text=raw)
+        second = self.run_check(jobs, results=results)
+        self.assertEqual('blocked', first['status'])
+        self.assertEqual([jobs[0]['id']], first['handledAttentionJobIds'])
+        self.assertEqual('internal_only', first['notificationStatus'])
+        self.assertEqual('internal_only', second['notificationStatus'])
+        self.assertEqual([], self.sent)
+        marker = next((self.root/'production-verifications'/'2026-11-20-failures').glob('*.json'))
+        receipt = json.loads(marker.read_text())
+        self.assertEqual(raw, receipt['reportedCostText'])
+        self.assertEqual('buffer_publication_requires_reconciliation', receipt['failures'][0]['reason'])
+        self.assertEqual('', receipt['expectedText'])

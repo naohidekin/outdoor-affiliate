@@ -12,7 +12,6 @@ from reporting import _atomic
 
 
 JST = timezone(timedelta(hours=9))
-QUALITY_RESULT = '対象版の品質確認: 本文審査・商品情報・使用画像・PC/スマホ表示・楽天/Amazon購入導線は既存の必須検査を通過。'
 
 
 def _usage(cost_text):
@@ -38,19 +37,6 @@ def _action(reason):
     if any(word in lowered for word in ('model','timeout','budget')):
         return 'モデル処理記録と残予算を確認し、自動再試行せず再開可否を判断します。'
     return '停止位置の入力と確認結果を見直し、自動再試行せず再開可否を判断します。'
-
-
-def _cause(reason):
-    lowered = reason.lower()
-    if any(word in lowered for word in ('image','render','readback')):
-        return '本文または商品画像の確認ゲートで停止'
-    if any(word in lowered for word in ('source','product','affiliate','link')):
-        return '商品情報または購入先の確認ゲートで停止'
-    if 'budget' in lowered:
-        return '設定済みモデル予算の上限で停止'
-    if any(word in lowered for word in ('model','timeout')):
-        return 'モデル処理の完了を確認できず停止'
-    return '制作確認ゲートで停止'
 
 
 def _current_state(job):
@@ -133,7 +119,7 @@ def verify_supplemental_batch(root,jobs,batch_id,scope,send,*,now=None,not_befor
                   'blocked' if job.get('stage') in ('error','held') and job.get('error') else
                   'awaiting_slack' if job.get('stage') == 'review' else job.get('stage','working'))
         progress.append({'slot':slot,'id':job['id'],
-                         'title':_safe_text((job.get('theme') or {}).get('title'),job['id']),
+                         'title':_safe_text((job.get('theme') or {}).get('title'),'追加ウェア記事'),
                          'status':status,'reason':(job.get('error') or {}).get('reason'),
                          'currentState':_current_state(job)})
     failures = [item for item in progress if item['status'] == 'blocked']
@@ -144,10 +130,7 @@ def verify_supplemental_batch(root,jobs,batch_id,scope,send,*,now=None,not_befor
     for item in ([] if ready_count == 3 else
                  [value for value in progress if value['status'] == 'slack_ready']):
         job = by_slot[item['slot']]
-        text = ('【追加ウェア記事・Slack準備済み '+str(ready_count)+'/3】\n・'+item['title']
-                +'\n本文・画像を含む対象版をSlackへ送達済みです。'
-                +'\n'+QUALITY_RESULT
-                +'\n現在状態: '+item['currentState']+'。\n\n'+usage)
+        text = f'【追加ウェア記事】{item["title"][:42]}\n{item["currentState"]}。'
         receipt = {'status':'in_flight','batchId':batch_id,'at':now.isoformat(),
                    'article':evidence[job['id']],'reportedCostText':usage,
                    'expectedText':text,'textHash':hashlib.sha256(text.encode()).hexdigest()}
@@ -158,17 +141,11 @@ def verify_supplemental_batch(root,jobs,batch_id,scope,send,*,now=None,not_befor
     if failures:
         identity = [{key:item.get(key) for key in ('id','slot','status','reason')} for item in failures]
         digest = hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-        lines = ['【追加ウェア記事・制作停止】']
-        actions = []
-        for item in failures:
-            action = _action(str(item.get('reason') or 'unknown'))
-            cause = _cause(str(item.get('reason') or 'unknown'))
-            actions.append({'id':item['id'],'slot':item['slot'],'action':action})
-            lines += [f'・{item["title"]}',f'  確認状況: 本文・商品画像を含む制作処理が停止しています。',
-                      f'  確認済み事実: {cause}。',
-                      '  原因判断: 停止ゲートは確認済みですが、根本原因は未確定です。',
-                      f'  次の対応: {action}']
-        text = '\n'.join(lines)+'\n品質基準・予算上限・本人承認条件は変更しません。\n\n'+usage
+        actions = [{'id':item['id'],'slot':item['slot'],'action':_action(str(item.get('reason') or 'unknown'))}
+                   for item in failures]
+        first = failures[0]
+        more = f'ほか{len(failures)-1}件' if len(failures)>1 else ''
+        text = f'【追加ウェア記事】{first["title"][:42]}{more}の制作を保留。\nこちらで確認します。操作は不要です。'
         receipt = {'status':'in_flight','batchId':batch_id,'at':now.isoformat(),
                    'failures':identity,'nextActions':actions,'reportedCostText':usage,
                    'expectedText':text,'textHash':hashlib.sha256(text.encode()).hexdigest()}
@@ -178,12 +155,7 @@ def verify_supplemental_batch(root,jobs,batch_id,scope,send,*,now=None,not_befor
                 'notificationStatus':status,'progressNotifications':progress_notifications,
                 'handledAttentionJobIds':sorted(item['id'] for item in failures)}
     if len(evidence) == 3 and len(selected) == 3:
-        lines = ['【追加ウェア3記事・Slack確認済み】',
-                 '本文・画像を含む対象版をSlackへ送達済みです。']
-        lines += ['・'+item['title']+'／'+item['currentState'] for item in progress]
-        lines += [QUALITY_RESULT]
-        lines += ['記事ごとの本人承認・公開・SNS状態は上記の現在状態を正本とします。']
-        text = '\n'.join(lines)+'\n\n'+usage
+        text = '【追加ウェア記事】3本の確認用カードを送付済みです。\n公開待ちの記事は、各カードの「公開する」で確認できます。'
         receipt = {'status':'in_flight','batchId':batch_id,'at':now.isoformat(),
                    'articles':[evidence[job['id']] for job in selected],
                    'reportedCostText':usage,'expectedText':text,
@@ -195,5 +167,5 @@ def verify_supplemental_batch(root,jobs,batch_id,scope,send,*,now=None,not_befor
                 'progressNotifications':progress_notifications,'handledAttentionJobIds':[]}
     source_hold = any(item['status'] == 'source_hold' for item in progress)
     return {'status':'source_hold' if source_hold else 'waiting','batchId':batch_id,
-            'articles':progress,'notificationStatus':'existing_source_notice' if source_hold else None,
+            'articles':progress,'notificationStatus':'internal_only' if source_hold else None,
             'progressNotifications':progress_notifications,'handledAttentionJobIds':[]}

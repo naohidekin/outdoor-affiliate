@@ -948,14 +948,6 @@ class Runtime:
                    or prior.get('manifestFingerprint') != resolved['manifestFingerprint']
                    or prior.get('sourceStateFingerprint') != resolved['stateFingerprint'])
         if changed:
-            labels = {'catalog_product_not_verified':'商品情報の確認待ち',
-                      'missing_required_destination':'購入先の確認待ち',
-                      'apparel_identity_invalid':'商品仕様の確認待ち',
-                      'duplicate_theme':'既存記事との重複確認待ち',
-                      'category_mismatch':'掲載分類の確認待ち',
-                      'theme_not_registered':'記事企画の確認待ち'}
-            missing = [f'{slot["slot"]}枠目: '+labels.get(slot.get('reason'),'確認待ち')
-                       for slot in resolved['slots'] if slot['status'] != 'ready']
             try:
                 from usage_cost_report import usage_cost_summary
                 period = self.ledger.production_schedule.period_key(now)
@@ -965,21 +957,9 @@ class Runtime:
                     batch_call_cap=manifest['batchCallCap'],article_since=manifest['notBefore'])
             except Exception:
                 cost = '追加batchの使用量・費用・予算残量: 未取得'
-            text = ('【追加ウェア記事・参照状態】\n準備済み: '
-                    + str(resolved['readyCount'])+'/3\n保留: '+(', '.join(missing) or 'なし')
-                    +'\n確認済み事実: 上記の情報・購入先・画像証跡が未確認の枠だけ停止しています。'
-                    +'\n原因判断: 未確認証跡による停止は確定、証跡が揃わない根本原因は未確定です。'
-                    +'\n次の対応: 未確認の商品情報・購入先・画像を確認し、確認済みの枠だけ順次進めます。'
-                    +'\n品質基準・予算上限・本人承認条件は変更しません。\n\n'+cost)
-            state['notification'] = {'status': 'in_flight', 'stateFingerprint': resolved['stateFingerprint']}
-            atomic(marker_path, state)
-            try:
-                receipt = self.slack.notice(text)
-                state['notification'] = {'status': 'delivered',
-                    'stateFingerprint': resolved['stateFingerprint'], 'receipt': receipt}
-            except Exception:
-                state['notification'] = {'status': 'unknown',
-                    'stateFingerprint': resolved['stateFingerprint']}
+            # Keep source readiness and itemized cost in the local record only.
+            state['notification'] = {'status': 'internal_only', 'stateFingerprint': resolved['stateFingerprint'],
+                                     'reportedCostText': cost}
             atomic(marker_path, state)
         else:
             atomic(marker_path, state)
@@ -1982,28 +1962,10 @@ class Runtime:
                 continue
             verified = False
             try:
-                heading = '【AI予算の警告】' if event.get('level') == 'warning' else '【AI予算到達・工程保留】'
-                titles = {self._budget_article_id(j['id']): j['theme'].get('title', j['id'])
-                          for j in self.ledger.list_jobs()}
-                text = (heading + '\n対象：' + str(titles.get(event.get('articleId'), event.get('articleId')) or '制作週全体') +
-                        '\n制作週：' + str(event.get('periodKey')) +
-                        '\n発生日時：' + str(event.get('createdAt')) + '\n工程：' + str(event.get('stage')) +
-                        '\n判定：' + str(event.get('budgetScope')) + ' / ' + str(event.get('dimension')) +
-                        ' ' + str(event.get('projected')) + '（上限 ' + str(event.get('cap')) + '）' +
-                        '\n品質基準・記事とSNSの別承認は維持します。' +
-                        '\n利用記録と残工程を確認して再評価してください。自動増枠・再試行はしません。' +
-                        '\n予算はトークンの実測・保守的予約に基づく制御で、実請求額ではありません。')
-                text += ('\n原因（確定）：設定された予算制限により工程を保留しました。'
-                         if event.get('level') == 'hold' else
-                         '\n原因（確定）：予算の警告しきい値に達しました。品質確認は省略しません。')
-                if event.get('periodKey') == self.config.get('productionVerificationPeriod'):
-                    self._save_usage()
-                    try:
-                        from usage_cost_report import usage_cost_summary
-                        text += '\n\n' + usage_cost_summary(self.root, self.config, kind='production',
-                                                             period_key=event['periodKey'])
-                    except Exception:
-                        text += '\nこのタスクの利用量・概算費用・予算残量は集計できませんでした。確認が必要です。'
+                self._save_usage()
+                text = ('【制作予算・工程保留】上限に達したため、一部の制作を保留しました。\n上限は変更していません。'
+                        if event.get('level') == 'hold' else
+                        '【制作予算】上限に近づいています。上限は変更していません。')
                 receipt = self.slack.notice(text)
                 verified = isinstance(receipt, dict) and receipt.get('verified') is True
             except Exception:
