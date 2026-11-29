@@ -118,7 +118,7 @@ class BufferOwnerOAuthClient:
         if (not isinstance(entrypoint, Path) or not entrypoint.is_absolute()
                 or not isinstance(paths, dict) or len(paths) < 2
                 or not isinstance(hashes, dict) or set(paths) != set(hashes)
-                or set(paths) != INITIAL_SNAPSHOT_REQUIRED_SOURCE_ROLES
+                or not INITIAL_SNAPSHOT_REQUIRED_SOURCE_ROLES.issubset(paths)
                 or hashes.get("contract") != INITIAL_SNAPSHOT_CONTRACT_SHA256
                 or any(not isinstance(name, str) or not isinstance(path, Path)
                        for name, path in paths.items())
@@ -129,8 +129,7 @@ class BufferOwnerOAuthClient:
             resolved_entrypoint = entrypoint.resolve(strict=True)
             resolved = {name: path.resolve(strict=True) for name, path in paths.items()}
             owner_root = (Path(OWNER_HOME) / "x-auto-poster").resolve(strict=False)
-            if (len(set(resolved.values())) != len(paths)
-                    or sum(path == resolved_entrypoint for path in resolved.values()) != 1
+            if (resolved["entrypoint"] != resolved_entrypoint
                     or not all(path.is_relative_to(owner_root) for path in resolved.values())):
                 return False
             for name, path in paths.items():

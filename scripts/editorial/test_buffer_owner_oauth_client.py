@@ -225,6 +225,8 @@ class BufferOwnerOAuthClientTests(unittest.TestCase):
             root.mkdir()
             paths = {role: root / (role + ".mjs")
                      for role in owner.INITIAL_SNAPSHOT_REQUIRED_SOURCE_ROLES}
+            paths["sanitizer"] = paths["query"]
+            paths["bootstrap"] = root / "bootstrap.mjs"
             for role, path in paths.items():
                 path.write_bytes(role.encode())
                 path.chmod(0o600)
@@ -242,6 +244,15 @@ class BufferOwnerOAuthClientTests(unittest.TestCase):
                 paths["runtime"].write_bytes(b"changed")
                 self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
                 paths["runtime"].write_bytes(b"runtime")
+
+                paths["bootstrap"].write_bytes(b"changed")
+                self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
+                paths["bootstrap"].write_bytes(b"bootstrap")
+
+                with patch.object(owner, "ENTRYPOINT", str(paths["runtime"])), \
+                        patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT",
+                                     paths["runtime"]):
+                    self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
 
                 missing_paths = dict(paths)
                 missing_hashes = dict(hashes)
