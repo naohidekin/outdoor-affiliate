@@ -2,17 +2,22 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 
 NODE = "/usr/local/bin/node"
+NODE_ARGUMENTS = ("--disable-warning=ExperimentalWarning",
+                  "--dns-result-order=ipv4first")
 OWNER_HOME = "/Users/yuueikaiakabaneshounikakurinikku"
 TIMEOUT_SECONDS = 10
 TTL_SECONDS = 390
 MAX_OUTPUT_BYTES = 4096
 MAX_STDERR_BYTES = 4 * 1024
+MAX_REVIEWED_SOURCE_BYTES = 1_000_000
 EXPECTED_ENTRYPOINT = Path(
     "/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/"
     ".local/camp-fair-admission-v1/execute-camp-waiter.mjs")
@@ -22,11 +27,17 @@ ENTRYPOINT = None
 REVIEWED_DEPENDENCY_ENTRYPOINT = None
 REVIEWED_CONTROL_SOURCE_PATH = None
 REVIEWED_CONTROL_SOURCE_SHA256 = None
+REVIEWED_SOURCE_PATHS = None
+REVIEWED_SOURCE_CURRENT_SHA256 = None
 
 _REQUEST_FIELDS = {"action", "case", "purpose", "graphqlCalls",
                    "observedAt", "expiresAt"}
 _RESPONSE_FIELDS = {"status", "code", "observedAt", "expiresAt"}
 _CASE_FIELDS = {"jobId", "revision", "approvalRequestId"}
+_REQUIRED_SOURCE_NAMES = {
+    "entrypoint", "runtime", "waiterAuthority", "ownerAuthority", "control",
+    "readHelper", "fairAdmission", "budgetProjection", "priority",
+}
 
 
 def _valid_case(value):
@@ -55,9 +66,25 @@ def _utc_milliseconds(value):
     return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _reviewed_bytes(path, *, entrypoint=False):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        mode = stat.S_IMODE(info.st_mode)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_size > MAX_REVIEWED_SOURCE_BYTES
+                or (mode != 0o600 if entrypoint else mode & 0o022 != 0)):
+            raise OSError("unsafe reviewed source")
+        raw = stream.read(MAX_REVIEWED_SOURCE_BYTES + 1)
+    if len(raw) > MAX_REVIEWED_SOURCE_BYTES:
+        raise OSError("oversized reviewed source")
+    return raw
+
+
 def _entrypoint():
     configured = (ENTRYPOINT, REVIEWED_DEPENDENCY_ENTRYPOINT,
-                  REVIEWED_CONTROL_SOURCE_PATH, REVIEWED_CONTROL_SOURCE_SHA256)
+                  REVIEWED_CONTROL_SOURCE_PATH, REVIEWED_CONTROL_SOURCE_SHA256,
+                  REVIEWED_SOURCE_PATHS, REVIEWED_SOURCE_CURRENT_SHA256)
     if all(value is None for value in configured):
         return None
     if (not isinstance(ENTRYPOINT, Path) or not ENTRYPOINT.is_absolute()
@@ -67,16 +94,42 @@ def _entrypoint():
             or not REVIEWED_CONTROL_SOURCE_PATH.is_absolute()
             or not isinstance(REVIEWED_CONTROL_SOURCE_SHA256, str)
             or re.fullmatch(r"[a-f0-9]{64}", REVIEWED_CONTROL_SOURCE_SHA256) is None
-            or ENTRYPOINT.resolve(strict=False) != EXPECTED_ENTRYPOINT.resolve(strict=False)
-            or ENTRYPOINT.resolve(strict=False)
-            != REVIEWED_DEPENDENCY_ENTRYPOINT.resolve(strict=False)):
+            or not isinstance(REVIEWED_SOURCE_PATHS, dict)
+            or not isinstance(REVIEWED_SOURCE_CURRENT_SHA256, dict)
+            or not _REQUIRED_SOURCE_NAMES.issubset(REVIEWED_SOURCE_PATHS)
+            or set(REVIEWED_SOURCE_PATHS) != set(REVIEWED_SOURCE_CURRENT_SHA256)
+            or any(not isinstance(name, str) or not name
+                   or not isinstance(path, Path) or not path.is_absolute()
+                   for name, path in REVIEWED_SOURCE_PATHS.items())
+            or any(not isinstance(value, str)
+                   or re.fullmatch(r"[a-f0-9]{64}", value) is None
+                   for value in REVIEWED_SOURCE_CURRENT_SHA256.values())
+            or ENTRYPOINT != EXPECTED_ENTRYPOINT
+            or ENTRYPOINT != REVIEWED_DEPENDENCY_ENTRYPOINT):
         raise ValueError("buffer_admission_entrypoint_unreviewed")
     try:
-        control = REVIEWED_CONTROL_SOURCE_PATH
-        safe_control = (control.is_file() and not control.is_symlink()
-                        and control.stat().st_mode & 0o777 == 0o600)
-        raw = control.read_bytes() if safe_control else b""
-        valid_control = (safe_control and hashlib.sha256(raw).hexdigest()
+        resolved = {name: path.resolve(strict=False)
+                    for name, path in REVIEWED_SOURCE_PATHS.items()}
+        root = Path(OWNER_HOME) / "x-auto-poster"
+        valid_layout = (len(set(resolved.values())) == len(resolved)
+                        and all(path.resolve(strict=True) == path
+                                for path in REVIEWED_SOURCE_PATHS.values())
+                        and all(path.is_relative_to(root.resolve(strict=False))
+                                for path in resolved.values())
+                        and sum(path == ENTRYPOINT
+                                for path in REVIEWED_SOURCE_PATHS.values()) == 1
+                        and sum(path == REVIEWED_CONTROL_SOURCE_PATH
+                                for path in REVIEWED_SOURCE_PATHS.values()) == 1)
+        actual = {}
+        for name, path in REVIEWED_SOURCE_PATHS.items():
+            is_entrypoint = path.resolve(strict=False) == ENTRYPOINT.resolve(strict=False)
+            actual[name] = hashlib.sha256(
+                _reviewed_bytes(path, entrypoint=is_entrypoint)).hexdigest()
+        control_names = [name for name, path in REVIEWED_SOURCE_PATHS.items()
+                         if path == REVIEWED_CONTROL_SOURCE_PATH]
+        valid_control = (valid_layout and len(control_names) == 1
+                         and actual == REVIEWED_SOURCE_CURRENT_SHA256
+                         and REVIEWED_SOURCE_CURRENT_SHA256[control_names[0]]
                          == REVIEWED_CONTROL_SOURCE_SHA256)
     except OSError:
         valid_control = False
@@ -88,8 +141,9 @@ def _entrypoint():
 class BufferAdmissionClient:
     """One fixed local process per hint operation; never retries or calls Buffer."""
 
-    def __init__(self):
+    def __init__(self, *, clock=None):
         self.last_failure = None
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     @staticmethod
     def enabled():
@@ -140,7 +194,8 @@ class BufferAdmissionClient:
             return self._wait(action, case, purpose)
         try:
             completed = subprocess.run(
-                [NODE, str(entrypoint)], input=raw, text=True, capture_output=True,
+                [NODE, *NODE_ARGUMENTS, str(entrypoint)], input=raw, text=True,
+                capture_output=True,
                 timeout=TIMEOUT_SECONDS, check=False, cwd="/", close_fds=True,
                 env={"HOME": OWNER_HOME, "LANG": "C.UTF-8", "TZ": "UTC"})
         except (OSError, UnicodeError, subprocess.SubprocessError):
@@ -160,8 +215,18 @@ class BufferAdmissionClient:
         if not isinstance(response, dict) or set(response) != _RESPONSE_FIELDS:
             return self._wait(action, case, purpose)
         status, code = response.get("status"), response.get("code")
+        try:
+            request_observed = datetime.fromisoformat(observed.replace("Z", "+00:00"))
+            received_at = self.clock()
+            if (not isinstance(received_at, datetime) or received_at.tzinfo is None
+                    or received_at.utcoffset() is None):
+                raise ValueError("naive response clock")
+            received_at = received_at.astimezone(timezone.utc)
+        except (AttributeError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
+            return self._wait(action, case, purpose)
         valid = False
-        if status == "active" and code == "ok" and completed.returncode == 0:
+        if (status == "active" and code in {"ok", "collecting"}
+                and completed.returncode == 0):
             try:
                 root_observed = datetime.fromisoformat(
                     response["observedAt"].replace("Z", "+00:00"))
@@ -170,7 +235,10 @@ class BufferAdmissionClient:
                 requested_expires = datetime.fromisoformat(expires.replace("Z", "+00:00"))
                 valid = (_utc_milliseconds(root_observed) == response["observedAt"]
                          and _utc_milliseconds(root_expires) == response["expiresAt"]
+                         and request_observed <= root_observed <= received_at
+                         and root_observed - request_observed <= timedelta(seconds=60)
                          and root_observed < root_expires <= requested_expires
+                         and root_expires > received_at
                          and root_expires <= root_observed + timedelta(seconds=TTL_SECONDS))
             except (AttributeError, TypeError, ValueError):
                 valid = False
@@ -179,6 +247,8 @@ class BufferAdmissionClient:
                 root_observed = datetime.fromisoformat(
                     response["observedAt"].replace("Z", "+00:00"))
                 valid = (_utc_milliseconds(root_observed) == response["observedAt"]
+                         and request_observed <= root_observed <= received_at
+                         and root_observed - request_observed <= timedelta(seconds=60)
                          and response["expiresAt"] is None)
             except (AttributeError, TypeError, ValueError):
                 valid = False
@@ -189,6 +259,8 @@ class BufferAdmissionClient:
                 root_observed = datetime.fromisoformat(
                     response["observedAt"].replace("Z", "+00:00"))
                 valid = (_utc_milliseconds(root_observed) == response["observedAt"]
+                         and request_observed <= root_observed <= received_at
+                         and root_observed - request_observed <= timedelta(seconds=60)
                          and response["expiresAt"] is None)
             except (AttributeError, TypeError, ValueError):
                 valid = False
@@ -205,5 +277,8 @@ class BufferAdmissionClient:
                                 "buffer_admission_" + status + "_" + code)
             result["wait"] = status == "wait"
             return result
-        return {"accepted": True, "status": status,
-                "expiresAt": response["expiresAt"]}
+        result = {"accepted": True, "status": status,
+                  "expiresAt": response["expiresAt"]}
+        if code == "collecting":
+            result.update(wait=True, reason="buffer_admission_collecting_wait")
+        return result

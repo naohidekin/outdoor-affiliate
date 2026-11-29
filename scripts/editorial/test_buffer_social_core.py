@@ -68,6 +68,8 @@ class BufferSocialCoreTests(unittest.TestCase):
             patch.object(admission, 'REVIEWED_DEPENDENCY_ENTRYPOINT', None),
             patch.object(admission, 'REVIEWED_CONTROL_SOURCE_PATH', None),
             patch.object(admission, 'REVIEWED_CONTROL_SOURCE_SHA256', None),
+            patch.object(admission, 'REVIEWED_SOURCE_PATHS', None),
+            patch.object(admission, 'REVIEWED_SOURCE_CURRENT_SHA256', None),
         ]
         for item in self.recovery_constants:
             item.start()
@@ -258,6 +260,19 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.runtime.buffer_admission_client = hint
         self.runtime._buffer_initial_readiness = unittest.mock.Mock(
             side_effect=AssertionError('explicit Root wait cannot authorize'))
+        publisher = unittest.mock.Mock(side_effect=AssertionError('no Buffer call'))
+        self.runtime.buffer_publisher = unittest.mock.Mock(schedule_or_check=publisher)
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_admission_wait'},
+                         self.runtime.publish_buffer_social(job, now=NOW))
+        publisher.assert_not_called()
+
+    def test_admission_collecting_ticket_waits_before_claim_and_buffer(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake(upsert=True, wait=True)
+        self.runtime.buffer_admission_client = hint
+        self.runtime._buffer_initial_readiness = unittest.mock.Mock(
+            side_effect=AssertionError('collecting cannot authorize'))
         publisher = unittest.mock.Mock(side_effect=AssertionError('no Buffer call'))
         self.runtime.buffer_publisher = unittest.mock.Mock(schedule_or_check=publisher)
         self.assertEqual({'status': 'waiting_dependency',
