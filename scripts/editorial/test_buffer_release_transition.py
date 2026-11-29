@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import buffer_admission_client as admission
+import buffer_dispatcher_source_rebind as source_rebind
 import buffer_owner_oauth_client as owner_client
 import buffer_preflight_reconciliation as base
 import buffer_release_followup as followup
@@ -55,6 +56,15 @@ MAIN_PATHS = (
 
 
 class ReleaseTransitionTests(followup_fixture.ReleaseFollowupTests):
+    def setUp(self):
+        super().setUp()
+        for name in (
+                "REVIEWED_SOURCE_MANIFEST_PATH",
+                "REVIEWED_PARENT_AUTHORIZATION_SHA256",
+                "REVIEWED_PARENT_MANIFEST_SHA256",
+                "REVIEWED_PARENT_RECEIPT_SHA256"):
+            self._start_patch(source_rebind, name, None)
+
     def _patch(self, target, name, value):
         self._start_patch(target, name, value)
 

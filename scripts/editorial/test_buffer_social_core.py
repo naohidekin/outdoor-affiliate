@@ -52,6 +52,7 @@ class BufferSocialCoreTests(unittest.TestCase):
         import buffer_preflight_reconciliation as recovery
         import buffer_release_followup as followup
         import buffer_admission_client as admission
+        import buffer_dispatcher_source_rebind as source_rebind
         test_runtime.RuntimeTests.setUp(self)
         self.recovery_constants = [
             patch.object(recovery, 'REVIEWED_DEPENDENCY_PATHS', None),
@@ -71,6 +72,10 @@ class BufferSocialCoreTests(unittest.TestCase):
             patch.object(admission, 'REVIEWED_CONTROL_SOURCE_SHA256', None),
             patch.object(admission, 'REVIEWED_SOURCE_PATHS', None),
             patch.object(admission, 'REVIEWED_SOURCE_CURRENT_SHA256', None),
+            patch.object(source_rebind, 'REVIEWED_SOURCE_MANIFEST_PATH', None),
+            patch.object(source_rebind, 'REVIEWED_PARENT_AUTHORIZATION_SHA256', None),
+            patch.object(source_rebind, 'REVIEWED_PARENT_MANIFEST_SHA256', None),
+            patch.object(source_rebind, 'REVIEWED_PARENT_RECEIPT_SHA256', None),
         ]
         for item in self.recovery_constants:
             item.start()
