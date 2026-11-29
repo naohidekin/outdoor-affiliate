@@ -687,12 +687,17 @@ class BufferSocialCoreTests(unittest.TestCase):
         gate_now = NOW + timedelta(minutes=2)
         self.runtime.clock = Mock(return_value=gate_now)
         with patch('buffer_preflight_reconciliation.readiness', return_value={
-                'ready': False, 'reason': 'buffer_owner_priority_work'}) as readiness:
-            result = self.runtime.publish_buffer_social(job, now=NOW)
-        self.assertEqual({'status': 'waiting_dependency',
-                          'reason': 'buffer_owner_priority_work'}, result)
+                'ready': False, 'reason': 'buffer_owner_priority_work'}) as readiness, \
+             patch('runtime.collect_daily_metrics', return_value={'status': 'not_due'}), \
+             patch.object(self.runtime, '_prepare_existing_improvement', return_value={'status': 'not_due'}), \
+             patch.object(self.runtime, '_post_publication_audits', return_value=[]):
+            result = self.runtime.tick()
+        self.assertIn({'id': job['id'], 'status': 'waiting_dependency',
+                       'reason': 'buffer_owner_priority_work'}, result['results'])
+        self.assertIn({'kind': 'publish_buffer_social', 'jobId': job['id']},
+                      result['dispatch']['actions'])
         publisher.assert_not_called()
-        self.assertEqual(gate_now, readiness.call_args.args[2])
+        self.assertTrue(all(call.args[2] == gate_now for call in readiness.call_args_list))
         self.assertEqual([18], list(
             self.runtime.ledger.inspect_buffer_requests(period)['reservations'].values()))
 
@@ -717,10 +722,15 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.runtime.clock = Mock(return_value=gate_now)
         with patch('buffer_preflight_reconciliation.readiness', return_value={
                 'ready': True, 'manifestSha256': 'a' * 64}) as readiness, \
-             patch('buffer_preflight_reconciliation.claim') as claim:
-            with self.assertRaisesRegex(ValueError, 'fixture_stop_before_transport'):
-                self.runtime.publish_buffer_social(job, now=NOW)
-        self.assertEqual(gate_now, readiness.call_args.args[2])
+             patch('buffer_preflight_reconciliation.claim') as claim, \
+             patch('runtime.collect_daily_metrics', return_value={'status': 'not_due'}), \
+             patch.object(self.runtime, '_prepare_existing_improvement', return_value={'status': 'not_due'}), \
+             patch.object(self.runtime, '_post_publication_audits', return_value=[]):
+            result = self.runtime.tick()
+        self.assertIn({'kind': 'publish_buffer_social', 'jobId': job['id']},
+                      result['dispatch']['actions'])
+        self.assertEqual(1, self.runtime.buffer_publisher.schedule_or_check.call_count)
+        self.assertTrue(all(call.args[2] == gate_now for call in readiness.call_args_list))
         claim.assert_called_once()
         self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
 

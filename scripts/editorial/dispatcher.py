@@ -340,8 +340,19 @@ class DeterministicDispatcher:
                         continue
                 if journal and (journal.get('pending')
                                 or journal.get('phase') not in ('deferred', 'scheduled', 'verified')):
-                    base['blocked'].append({'jobId': job['id'],
-                                            'reason': 'buffer_publication_requires_reconciliation'})
+                    reconciled = False
+                    if not journal.get('pending') and journal.get('phase') == 'dedup':
+                        try:
+                            from buffer_preflight_reconciliation import readiness
+                            state = readiness(self.runtime, job, self.runtime.clock())
+                            reconciled = isinstance(state, dict) and type(state.get('ready')) is bool
+                        except (KeyError, OSError, TypeError, ValueError):
+                            pass
+                    if reconciled:
+                        base['actions'].append({'kind': 'publish_buffer_social', 'jobId': job['id']})
+                    else:
+                        base['blocked'].append({'jobId': job['id'],
+                                                'reason': 'buffer_publication_requires_reconciliation'})
                 else:
                     base['actions'].append({'kind': 'publish_buffer_social', 'jobId': job['id']})
             elif (stage == 'social_scheduled'
