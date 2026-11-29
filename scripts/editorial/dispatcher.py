@@ -112,6 +112,19 @@ def buffer_social_outstanding(jobs):
                and not (job.get('social') or {}).get('publication') for job in jobs)
 
 
+def prioritize_buffer_social_generation(actions, jobs, config):
+    """Use only real free queue slots, with the two finite revision grants first."""
+    if buffer_social_start(config) is None:
+        return actions
+    available = max(0, 3 - buffer_social_outstanding(jobs))
+    from revision_social_opt_in import TARGETS, authorized
+    by_id = {job.get('id'): job for job in jobs}
+    order = {job_id: index for index, job_id in enumerate(TARGETS)}
+    return sorted(actions, key=lambda action: (
+        0 if authorized(by_id.get(action.get('jobId'), {})) else 1,
+        order.get(action.get('jobId'), len(order)), action.get('jobId', '')))[:available]
+
+
 def execution_policy(config):
     """Return the opt-in policy, rejecting every malformed policy fail-closed."""
     if 'executionPolicy' not in config:
@@ -373,6 +386,8 @@ class DeterministicDispatcher:
 
         # Social generation is a model stage, not a publication/delivery effect.
         social_actions = [action for action in base['actions'] if action['kind'] == 'make_social']
+        social_actions = prioritize_buffer_social_generation(
+            social_actions, jobs, self.runtime.config)
         base['actions'] = [action for action in base['actions'] if action['kind'] != 'make_social']
         # Complete an already actionable side effect before starting a model stage.
         if base['actions']:

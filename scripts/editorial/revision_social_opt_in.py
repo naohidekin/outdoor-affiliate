@@ -3,7 +3,9 @@ import copy
 from datetime import datetime
 import hashlib
 import json
+import os
 import re
+import sqlite3
 
 from ledger import canonical, fingerprint
 
@@ -24,6 +26,19 @@ OPT_IN_KIND = "owner_exact_revision_social_opt_in_v1"
 RETIREMENT_KIND = "owner_priority_retirement_v1"
 OPT_IN_SCOPE = "exact_two_revision_social_after_publication_v1"
 RETIREMENT_SCOPE = "exact_two_inactive_buffer_socials_v1"
+DEFER_TARGETS = {
+    "article-f947540337d3c127cdc765e1":
+        "815598cd3182aa429e4b764d517313d3bbb846907c4b5ccbce2096af29b4490a",
+    "article-c16779484a61535f2ef2d6f4":
+        "ff6f7238cd6d173fd941bbad938c3e48e324bf9e16aa148c4df819945a13c6f5",
+}
+DEFERRAL_KIND = "owner_priority_social_deferral_v1"
+RESTORE_KIND = "owner_priority_social_restore_v1"
+CAP_RESUME_KIND = "known_pre_model_cap_resume_v1"
+DEFERRAL_SCOPE = "exact_two_generated_socials_deferred_v1"
+RESTORE_SCOPE = "exact_two_generated_socials_explicit_restore_v1"
+CAP_RESUME_SCOPE = "exact_two_revision_social_queue_cap_pre_model_v1"
+CAP_OBSERVATION = "seo-loop-recovery/20261128/revision-social-20261129/queue-cap-precall-observation.json"
 SHA = re.compile(r"[a-f0-9]{64}")
 
 
@@ -288,3 +303,148 @@ def apply_retirement(ledger, manifest, owner_grant):
                          RETIREMENT_KIND, RETIREMENT_SCOPE)
     require(manifest["ownerGrantSha256"] == fingerprint(grant), "owner_grant")
     return ledger.retire_social_priority(copy.deepcopy(manifest), grant)
+
+
+def _deferred_state(ledger, job, db, *, deferred=False):
+    revision = DEFER_TARGETS.get(job.get("id"))
+    social = job.get("social") or {}
+    require(revision and job.get("stage") == ("social_deferred" if deferred else "social_review")
+            and social.get("revision") == revision
+            and fingerprint(social.get("proposal")) == revision
+            and social.get("approval") is None and not social.get("publication"), "deferral_state")
+    effects = [dict(kind=row[0], status=row[1], dataSha256=fingerprint(json.loads(row[2])))
+               for row in db.execute("SELECT kind,status,data FROM effects WHERE job_id=?", (job["id"],))]
+    require(not any(item["kind"] == "social" or item["kind"].startswith("buffer")
+                    for item in effects), "deferral_effect")
+    for folder in ("buffer-publications", "social-outbox", "social-publications"):
+        marker = ledger.root / folder / (revision + ".json")
+        require(not marker.exists() and not marker.is_symlink(), "deferral_remote_journal")
+    requests = [json.loads(row[0]) for row in db.execute(
+        "SELECT data FROM requests WHERE job_id=? AND kind='social' ORDER BY id", (job["id"],))]
+    return {"jobSha256": fingerprint(job), "socialRevision": revision,
+            "socialSha256": fingerprint(social), "requests": requests, "sourceEffects": effects}
+
+
+def _finite_manifest(kind, scope, job_id, revision, grant, state):
+    return {"schemaVersion": 1, "kind": kind, "scope": scope, "jobId": job_id,
+            "revision": revision, "ownerGrantSha256": fingerprint(grant), "state": state}
+
+
+def prepare_deferral(ledger, job_id, owner_grant):
+    require(job_id in DEFER_TARGETS, "deferral_target")
+    grant = _owner_grant(owner_grant, job_id, DEFER_TARGETS[job_id],
+                         DEFERRAL_KIND, DEFERRAL_SCOPE)
+    with ledger._tx() as db:
+        state = _deferred_state(ledger, ledger._get(db, job_id), db)
+    return _finite_manifest(DEFERRAL_KIND, DEFERRAL_SCOPE, job_id,
+                            DEFER_TARGETS[job_id], grant, state)
+
+
+def apply_deferral(ledger, manifest, owner_grant):
+    require(isinstance(manifest, dict) and manifest.get("kind") == DEFERRAL_KIND
+            and manifest.get("scope") == DEFERRAL_SCOPE
+            and DEFER_TARGETS.get(manifest.get("jobId")) == manifest.get("revision"),
+            "deferral_manifest")
+    grant = _owner_grant(owner_grant, manifest["jobId"], manifest["revision"],
+                         DEFERRAL_KIND, DEFERRAL_SCOPE)
+    require(manifest.get("ownerGrantSha256") == fingerprint(grant), "owner_grant")
+    return ledger.defer_social_priority(copy.deepcopy(manifest), grant)
+
+
+def prepare_restore(runtime, job_id, owner_grant):
+    require(job_id in DEFER_TARGETS, "restore_target")
+    grant = _owner_grant(owner_grant, job_id, DEFER_TARGETS[job_id], RESTORE_KIND, RESTORE_SCOPE)
+    with runtime.ledger._tx() as db:
+        job = runtime.ledger._get(db, job_id)
+        state = _deferred_state(runtime.ledger, job, db, deferred=True)
+        require(all((runtime.ledger._get(db, target).get("revisionSocialOptInResult") or {}).get("status")
+                    == "consumed" for target in TARGETS), "restore_priority_incomplete")
+    from dispatcher import buffer_social_outstanding
+    require(buffer_social_outstanding(runtime.ledger.list_jobs()) < 3, "outstanding_cap")
+    return _finite_manifest(RESTORE_KIND, RESTORE_SCOPE, job_id,
+                            DEFER_TARGETS[job_id], grant, state)
+
+
+def apply_restore(runtime, manifest, owner_grant):
+    require(isinstance(manifest, dict) and manifest.get("kind") == RESTORE_KIND
+            and manifest.get("scope") == RESTORE_SCOPE
+            and DEFER_TARGETS.get(manifest.get("jobId")) == manifest.get("revision"),
+            "restore_manifest")
+    grant = _owner_grant(owner_grant, manifest["jobId"], manifest["revision"],
+                         RESTORE_KIND, RESTORE_SCOPE)
+    require(manifest.get("ownerGrantSha256") == fingerprint(grant)
+            and prepare_restore(runtime, manifest["jobId"], grant) == manifest, "state_drift")
+    return runtime.ledger.restore_deferred_social(copy.deepcopy(manifest), grant)
+
+
+def _write_once(path, value):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    require(not path.exists(), "resume_already_attempted")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump(value, stream, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _cap_resume_state(runtime, job_id, owner_grant):
+    require(job_id in TARGETS, "resume_target")
+    job = runtime.ledger.get_job(job_id)
+    manifest = require_ready(runtime, job)
+    grant = _owner_grant(owner_grant, job_id, job["revision"],
+                         CAP_RESUME_KIND, CAP_RESUME_SCOPE)
+    require(not job.get("social"), "resume_state")
+    marker_path = runtime.root / "social-attempts" / (job_id + ".json")
+    marker_raw, marker = _private_json(marker_path)
+    require(set(marker) == {"status", "at"} and marker["status"] == "in_flight", "resume_marker")
+    observation_raw, observation = _private_json(runtime.root / CAP_OBSERVATION)
+    rows = [row for row in observation.get("observations", []) if row.get("id") == job_id]
+    require(observation.get("reason") == "buffer_social_outstanding_cap"
+            and observation.get("replayed") is False and len(rows) == 1
+            and rows[0].get("inputTokens") == rows[0].get("outputTokens") == 0
+            and rows[0].get("socialCallsSinceArming") == 0, "resume_observation")
+    with sqlite3.connect(runtime.model_budget.db_path) as db:
+        paid = db.execute("SELECT count(*) FROM model_budget_reservations "
+                          "WHERE article_id=? AND stage='social' AND created_at>=?",
+                          (manifest["budgetArticleId"], marker["at"])).fetchone()[0]
+    require(paid == 0, "resume_paid_call")
+    return {"manifestSha256": fingerprint(manifest),
+            "markerSha256": hashlib.sha256(marker_raw).hexdigest(),
+            "observationSha256": hashlib.sha256(observation_raw).hexdigest(),
+            "ownerGrantSha256": fingerprint(grant)}
+
+
+def prepare_cap_resume(runtime, job_id, owner_grant):
+    state = _cap_resume_state(runtime, job_id, owner_grant)
+    return _finite_manifest(CAP_RESUME_KIND, CAP_RESUME_SCOPE, job_id,
+                            TARGETS[job_id], owner_grant, state)
+
+
+def arm_cap_resume(runtime, manifest, owner_grant):
+    require(manifest.get("kind") == CAP_RESUME_KIND and manifest.get("scope") == CAP_RESUME_SCOPE
+            and TARGETS.get(manifest.get("jobId")) == manifest.get("revision"), "resume_manifest")
+    require(prepare_cap_resume(runtime, manifest["jobId"], owner_grant) == manifest, "state_drift")
+    path = runtime.root / "revision-social-opt-in" / manifest["jobId"] / "cap-resume.json"
+    _write_once(path, manifest)
+    return manifest
+
+
+def resume_attempt(runtime, job):
+    auth_path = runtime.root / "revision-social-opt-in" / job["id"] / "cap-resume.json"
+    _, manifest = _private_json(auth_path)
+    require(manifest.get("kind") == CAP_RESUME_KIND and manifest.get("jobId") == job["id"]
+            and manifest.get("revision") == job.get("revision"), "resume_manifest")
+    marker_path = runtime.root / "social-attempts" / (job["id"] + ".json")
+    marker_raw, marker = _private_json(marker_path)
+    observation_raw, _ = _private_json(runtime.root / CAP_OBSERVATION)
+    current = require_ready(runtime, job)
+    with sqlite3.connect(runtime.model_budget.db_path) as db:
+        paid = db.execute("SELECT count(*) FROM model_budget_reservations "
+                          "WHERE article_id=? AND stage='social' AND created_at>=?",
+                          (current["budgetArticleId"], marker["at"])).fetchone()[0]
+    require(fingerprint(current) == manifest["state"]["manifestSha256"]
+            and hashlib.sha256(marker_raw).hexdigest() == manifest["state"]["markerSha256"]
+            and hashlib.sha256(observation_raw).hexdigest() == manifest["state"]["observationSha256"]
+            and paid == 0 and not job.get("social"), "state_drift")
+    attempt_path = runtime.root / "revision-social-opt-in" / job["id"] / "resume-attempt.json"
+    require(not attempt_path.exists(), "resume_already_attempted")
+    return {"path": attempt_path,
+            "lineage": {"capResumeSha256": fingerprint(manifest), **manifest["state"]}}

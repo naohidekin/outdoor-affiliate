@@ -178,6 +178,11 @@ Bufferがsentでも、Xの本文・画像・返信の証拠が不足すれば未
 未完了Buffer SNS最大3、SlackでのSNS別承認、Buffer共有枠を維持し、同じattemptを再実行しない。
 旧2案の優先退役は`prepare_retirement/apply_retirement`でremote writeなしを証明できる場合だけ行い、元本文・画像・
 approval・request・journalを履歴保存する。実投稿・pending・intent・unknown effectがあれば退役せず照合待ちにする。
+今回の生成済み別2案は`prepare_deferral/apply_deferral`で本文・画像・reviewを保持して待機へ移す。
+訂正2件の既知cap停止だけは`prepare_cap_resume/arm_cap_resume`で今回の本人指示、旧marker、
+停止観測、paid callが0件であることを固定し、一度だけ既存runnerへ渡す。旧markerや予算を初期化しない。
+空き枠数まで訂正2件を優先し、延期案は`prepare_restore/apply_restore`で保存済み審査を再利用する。
+復帰は新たなSlack対象版承認待ちに戻すだけで、本人承認やBuffer予約を付与しない。
 
 ## ウェアと本人指定の追加3本
 2026-11-22の冬物深掘りは`winter-depth-2026-11-22`の固定3案。R1/クリマエアの未制作案は同じslugを再利用し、旧公開2件と予算・履歴を保持する。`supplemental-winter-depth-20261122.json`の登録だけで制作・配備・商品照合完了とは扱わない。

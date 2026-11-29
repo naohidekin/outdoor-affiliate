@@ -3,11 +3,13 @@ import copy
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from dispatcher import buffer_social_eligible, buffer_social_outstanding
+from dispatcher import (buffer_social_eligible, buffer_social_outstanding,
+                        prioritize_buffer_social_generation)
 from ledger import Ledger, fingerprint
 import revision_social_opt_in as optin
 from test_social_publisher import approved_job
@@ -19,11 +21,11 @@ NOW = "2026-11-29T04:06:44+09:00"
 URL = "https://camp-gear-lab.com/articles/test"
 
 
-def grant(job_id, revision, *, retirement=False):
+def grant(job_id, revision, *, retirement=False, kind=None, scope=None):
     return {
         "schemaVersion": 1,
-        "kind": optin.RETIREMENT_KIND if retirement else optin.OPT_IN_KIND,
-        "scope": optin.RETIREMENT_SCOPE if retirement else optin.OPT_IN_SCOPE,
+        "kind": kind or (optin.RETIREMENT_KIND if retirement else optin.OPT_IN_KIND),
+        "scope": scope or (optin.RETIREMENT_SCOPE if retirement else optin.OPT_IN_SCOPE),
         "jobId": job_id,
         "revision": revision,
         "instructionReference": "codex-thread:owner-priority-20261129",
@@ -193,6 +195,33 @@ class RevisionSocialOptInTests(unittest.TestCase):
             self.assertTrue(buffer_social_eligible(
                 updated, {"bufferSocialStartPeriod": "2026-11-27"}))
 
+    def test_cap_resume_binds_separate_owner_grant_marker_receipt_and_zero_paid_calls(self):
+        old_grant = grant(JOB, REVISION)
+        manifest = optin.prepare(self.runtime, JOB, old_grant)
+        self.runtime.ledger.job["revisionSocialOptIn"] = copy.deepcopy(manifest)
+        marker = private_json(self.root, "social-attempts/" + JOB + ".json",
+                              {"status": "in_flight", "at": NOW})
+        observation = {"at": NOW, "reason": "buffer_social_outstanding_cap",
+            "replayed": False, "observations": [{"id": JOB, "inputTokens": 0,
+                "outputTokens": 0, "socialCallsSinceArming": 0}]}
+        private_json(self.root, optin.CAP_OBSERVATION, observation)
+        budget = self.root / "budget.sqlite3"
+        with sqlite3.connect(budget) as db:
+            db.execute("CREATE TABLE model_budget_reservations "
+                       "(article_id TEXT, stage TEXT, created_at TEXT)")
+        self.runtime.model_budget.db_path = budget
+        resume_grant = grant(JOB, REVISION, kind=optin.CAP_RESUME_KIND,
+                             scope=optin.CAP_RESUME_SCOPE)
+        plan = optin.prepare_cap_resume(self.runtime, JOB, resume_grant)
+        old_bytes = marker.read_bytes()
+        optin.arm_cap_resume(self.runtime, plan, resume_grant)
+        attempt = optin.resume_attempt(self.runtime, self.runtime.ledger.get_job(JOB))
+        self.assertEqual(old_bytes, marker.read_bytes())
+        self.assertEqual(plan["state"]["markerSha256"], attempt["lineage"]["markerSha256"])
+        private_json(self.root, str(attempt["path"].relative_to(self.root)), {"status": "in_flight"})
+        with self.assertRaisesRegex(ValueError, "resume_already_attempted"):
+            optin.resume_attempt(self.runtime, self.runtime.ledger.get_job(JOB))
+
 
 class SocialPriorityRetirementTests(unittest.TestCase):
     def setUp(self):
@@ -276,6 +305,185 @@ class SocialPriorityRetirementTests(unittest.TestCase):
                         json.dumps({"status": "unknown"})))
         with self.assertRaisesRegex(ValueError, "retirement_effect"):
             optin.prepare_retirement(self.ledger, self.job["id"], owner)
+
+
+class GeneratedSocialDeferralTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "private"
+        self.ledger = Ledger(self.root, "owner", target_account_id="123")
+        self.job = approved_job()
+        self.job.update(id="article-defer", stage="social_review", error=None,
+                        approval={"article": "preserved"}, week="2026-11-27")
+        self.job["social"]["approval"] = None
+        self.revision = self.job["social"]["revision"]
+        self.targets = patch.dict(optin.DEFER_TARGETS,
+                                  {self.job["id"]: self.revision}, clear=True)
+        self.targets.start()
+        with self.ledger._tx() as db:
+            self.ledger._put(db, copy.deepcopy(self.job), "fixture")
+            db.execute("INSERT INTO effects VALUES (?,?,?,?)", (self.job["id"], "publish",
+                       "success", json.dumps({"status": "success"})))
+        self.request = self.ledger.create_request(self.job["id"], "social")
+
+    def tearDown(self):
+        self.targets.stop()
+        self.tmp.cleanup()
+
+    def _grant(self, kind=optin.DEFERRAL_KIND, scope=optin.DEFERRAL_SCOPE):
+        return grant(self.job["id"], self.revision, kind=kind, scope=scope)
+
+    def test_deferral_preserves_social_article_effect_and_invalidates_old_card(self):
+        owner = self._grant()
+        manifest = optin.prepare_deferral(self.ledger, self.job["id"], owner)
+        before = self.ledger.get_job(self.job["id"])
+        updated = optin.apply_deferral(self.ledger, manifest, owner)
+        self.assertEqual("social_deferred", updated["stage"])
+        self.assertEqual(before["social"], updated["social"])
+        self.assertEqual(before["social"], updated["socialHistory"][-1]["social"])
+        self.assertEqual(["publish"], [item["kind"] for item in
+                                       updated["socialHistory"][-1]["sourceEffects"]])
+        with self.ledger._tx() as db:
+            saved = json.loads(db.execute("SELECT data FROM requests WHERE id=?",
+                                         (self.request["request_id"],)).fetchone()[0])
+        self.assertEqual("invalidated", saved["status"])
+
+    def test_social_effect_blocks_without_mutation(self):
+        with self.ledger._tx() as db:
+            db.execute("INSERT INTO effects VALUES (?,?,?,?)", (self.job["id"], "social",
+                       "unknown", json.dumps({"status": "unknown"})))
+        before = self.ledger.get_job(self.job["id"])
+        with self.assertRaisesRegex(ValueError, "deferral_effect"):
+            optin.prepare_deferral(self.ledger, self.job["id"], self._grant())
+        self.assertEqual(before, self.ledger.get_job(self.job["id"]))
+
+    def test_any_remote_journal_or_dangling_symlink_blocks_deferral(self):
+        owner = self._grant()
+        for index, folder in enumerate(("buffer-publications", "social-outbox",
+                                        "social-publications")):
+            with self.subTest(folder=folder):
+                path = self.root / folder / (self.revision + ".json")
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if index == 0:
+                    path.symlink_to(self.root / "missing-target")
+                else:
+                    path.write_text("{}")
+                with self.assertRaisesRegex(ValueError, "deferral_remote_journal"):
+                    optin.prepare_deferral(self.ledger, self.job["id"], owner)
+                path.unlink()
+
+    def test_priority_is_exact_and_limited_to_real_slots(self):
+        exact = {"id": next(iter(optin.TARGETS)), "kind": "article_revision",
+                 "revision": next(iter(optin.TARGETS.values())), "stage": "published"}
+        exact["revisionSocialOptIn"] = {"jobId": exact["id"], "revision": exact["revision"]}
+        ordinary = {"id": "ordinary", "stage": "published"}
+        actions = [{"kind": "make_social", "jobId": "ordinary"},
+                   {"kind": "make_social", "jobId": exact["id"]}]
+        with patch.object(optin, "authorized", side_effect=lambda job: job.get("id") == exact["id"]):
+            selected = prioritize_buffer_social_generation(
+                actions, [ordinary, exact, buffer_job(1), buffer_job(2)],
+                {"bufferSocialStartPeriod": "2026-11-27"})
+        self.assertEqual([exact["id"]], [item["jobId"] for item in selected])
+
+
+class RuntimeCapResumeIntegrationTests(unittest.TestCase):
+    setUp = __import__("test_runtime").RuntimeTests.setUp
+    tearDown = __import__("test_runtime").RuntimeTests.tearDown
+
+    def _published_revision(self, job_id, revision):
+        job = approved_job()
+        job.update(id=job_id, kind="article_revision", stage="published", social=None,
+                   theme={"slug": job_id}, week="2026-11-27", error=None)
+        job["revision"] = revision
+        job["publication"] = {"verified": True, "revision": revision, "url": URL,
+            "at": NOW, "remoteUpdatedAt": NOW,
+            "readback": {"verified": True, "fingerprint": revision}}
+        with self.runtime.ledger._tx() as db:
+            self.runtime.ledger._put(db, copy.deepcopy(job), "fixture")
+        evidence(self.runtime, job)
+        self.runtime._social_audit_success = Mock(return_value=True)
+        owner = grant(job_id, revision)
+        manifest = optin.prepare(self.runtime, job_id, owner)
+        optin.arm(self.runtime, manifest, owner)
+        return self.runtime.ledger.get_job(job_id)
+
+    def _outstanding(self, index):
+        job = approved_job()
+        job.update(id="outstanding-" + str(index), stage="social_review", error=None,
+                   theme={"slug": "outstanding-" + str(index)}, week="2026-11-27")
+        job["social"]["approval"] = None
+        job["social"]["proposal"]["deliveryMode"] = "buffer_x"
+        with self.runtime.ledger._tx() as db:
+            self.runtime.ledger._put(db, job, "fixture")
+
+    def _tick(self, actions, make_social):
+        self.config.update(executionPolicy={"mode": "deterministic", "suspended": False,
+                                           "exceptions": {"autoAI": False}},
+                           bufferSocialStartPeriod="2026-11-27", generationEnabled=False)
+        with patch.object(self.runtime, "consume", return_value=[]), \
+             patch("runtime.collect_daily_metrics", return_value={"status": "not_due"}), \
+             patch.object(self.runtime, "_prepare_existing_improvement", return_value={"status": "not_due"}), \
+             patch.object(self.runtime, "_post_publication_audits", return_value=[]), \
+             patch("runtime.DeterministicDispatcher.plan", return_value={"actions": actions, "blocked": []}), \
+             patch.object(self.runtime, "make_social", side_effect=make_social) as model:
+            result = self.runtime.tick()
+        return result, model
+
+    def test_tick_keeps_old_markers_uses_one_resume_marker_and_rechecks_live_cap(self):
+        targets = {"revision-a": "1" * 64, "revision-b": "2" * 64}
+        with patch.dict(optin.TARGETS, targets, clear=True):
+            jobs = [self._published_revision(job_id, revision)
+                    for job_id, revision in targets.items()]
+            self._outstanding(1)
+            self._outstanding(2)
+            old = {}
+            for job in jobs:
+                marker = private_json(self.runtime.root, "social-attempts/" + job["id"] + ".json",
+                                      {"status": "in_flight", "at": NOW})
+                old[job["id"]] = marker.read_bytes()
+            observation = {"at": NOW, "reason": "buffer_social_outstanding_cap", "replayed": False,
+                "observations": [{"id": job["id"], "inputTokens": 0, "outputTokens": 0,
+                                  "socialCallsSinceArming": 0} for job in jobs]}
+            private_json(self.runtime.root, optin.CAP_OBSERVATION, observation)
+            for job in jobs:
+                cap_grant = grant(job["id"], job["revision"], kind=optin.CAP_RESUME_KIND,
+                                  scope=optin.CAP_RESUME_SCOPE)
+                plan = optin.prepare_cap_resume(self.runtime, job["id"], cap_grant)
+                optin.arm_cap_resume(self.runtime, plan, cap_grant)
+
+            def consume_first(job):
+                with self.runtime.ledger._tx() as db:
+                    current = self.runtime.ledger._get(db, job["id"])
+                    current["stage"] = "social_review"
+                    current["social"] = {"proposal": {"deliveryMode": "buffer_x"},
+                                         "revision": "3" * 64, "review": {}, "approval": None}
+                    self.runtime.ledger._put(db, current, "fixture_social")
+
+            actions = [{"kind": "make_social", "jobId": job["id"]} for job in jobs]
+            result, model = self._tick(actions, consume_first)
+            self.assertEqual(1, model.call_count)
+            first, second = jobs
+            self.assertEqual(old[first["id"]], (self.runtime.root / "social-attempts" /
+                                                (first["id"] + ".json")).read_bytes())
+            resume = self.runtime.root / "revision-social-opt-in" / first["id"] / "resume-attempt.json"
+            self.assertEqual("completed", json.loads(resume.read_text())["status"])
+            self.assertEqual(old[second["id"]], (self.runtime.root / "social-attempts" /
+                                                 (second["id"] + ".json")).read_bytes())
+            self.assertFalse((self.runtime.root / "revision-social-opt-in" / second["id"] /
+                              "resume-attempt.json").exists())
+            self.assertIn({"id": second["id"], "status": "waiting_dependency",
+                           "reason": "buffer_social_outstanding_cap"}, result["results"])
+
+    def test_tick_at_cap_three_creates_no_marker_and_calls_no_model(self):
+        with patch.dict(optin.TARGETS, {"revision-cap": "4" * 64}, clear=True):
+            job = self._published_revision("revision-cap", "4" * 64)
+            for index in range(3):
+                self._outstanding(index)
+            result, model = self._tick([{"kind": "make_social", "jobId": job["id"]}], None)
+            model.assert_not_called()
+            self.assertFalse((self.runtime.root / "social-attempts" / (job["id"] + ".json")).exists())
+            self.assertIn({"id": job["id"], "status": "waiting_dependency",
+                           "reason": "buffer_social_outstanding_cap"}, result["results"])
 
 
 if __name__ == "__main__":

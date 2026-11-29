@@ -1976,6 +1976,53 @@ class Ledger:
                 'ownerGrantSha256': fingerprint(owner_grant), 'at': history['at']})
             return self._put(db, job, 'social_priority_retirement')
 
+    def defer_social_priority(self, manifest, owner_grant):
+        """Defer two exact unapproved SNS reviews without discarding their work."""
+        from revision_social_opt_in import (_deferred_state, _owner_grant, DEFER_TARGETS,
+                                            DEFERRAL_KIND, DEFERRAL_SCOPE)
+        owner_grant = _owner_grant(owner_grant, manifest['jobId'], manifest['revision'],
+                                   DEFERRAL_KIND, DEFERRAL_SCOPE)
+        require(DEFER_TARGETS.get(manifest['jobId']) == manifest['revision']
+                and manifest['ownerGrantSha256'] == fingerprint(owner_grant),
+                'social deferral owner grant changed')
+        with self._tx() as db:
+            job = self._get(db, manifest['jobId'])
+            state = _deferred_state(self, job, db)
+            require(state == manifest.get('state'), 'social deferral state changed')
+            at = timestamp().isoformat()
+            job.setdefault('socialHistory', []).append({
+                'kind': DEFERRAL_KIND, 'reason': 'owner_priority_social_deferral',
+                'ownerInstructionReference': owner_grant['instructionReference'],
+                'ownerGrantSha256': fingerprint(owner_grant),
+                'social': copy.deepcopy(job['social']),
+                'requests': copy.deepcopy(state['requests']),
+                'sourceEffects': copy.deepcopy(state['sourceEffects']), 'at': at})
+            self._invalidate(db, job['id'], 'social')
+            job['stage'] = 'social_deferred'
+            job['socialDeferral'] = {'kind': DEFERRAL_KIND, 'revision': manifest['revision'],
+                'manifestSha256': fingerprint(manifest), 'ownerGrantSha256': fingerprint(owner_grant),
+                'at': at}
+            return self._put(db, job, 'social_priority_deferred')
+
+    def restore_deferred_social(self, manifest, owner_grant):
+        """Explicitly return one preserved SNS review to a newly delivered approval card."""
+        from revision_social_opt_in import (_deferred_state, _owner_grant, RESTORE_KIND,
+                                            RESTORE_SCOPE, DEFER_TARGETS)
+        owner_grant = _owner_grant(owner_grant, manifest['jobId'], manifest['revision'],
+                                   RESTORE_KIND, RESTORE_SCOPE)
+        require(DEFER_TARGETS.get(manifest['jobId']) == manifest['revision']
+                and manifest['ownerGrantSha256'] == fingerprint(owner_grant),
+                'social restore owner grant changed')
+        with self._tx() as db:
+            job = self._get(db, manifest['jobId'])
+            state = _deferred_state(self, job, db, deferred=True)
+            require(state == manifest.get('state'), 'social restore state changed')
+            job['socialRestore'] = {'kind': RESTORE_KIND, 'revision': manifest['revision'],
+                'manifestSha256': fingerprint(manifest), 'ownerGrantSha256': fingerprint(owner_grant),
+                'at': timestamp().isoformat()}
+            job['stage'] = 'social_review'
+            return self._put(db, job, 'social_priority_restored')
+
     def hold_social_refresh(self, id, *, expected_social_revision):
         """Invalidate old buttons without discarding the original approval/effect evidence."""
         with self._tx() as db:

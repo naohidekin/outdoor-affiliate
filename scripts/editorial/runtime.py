@@ -2588,12 +2588,31 @@ class Runtime:
                         continue
                     if job.get('kind') == 'article_revision':
                         self._revision_social_ready(job)
+                    if (buffer_social_start(self.config) is not None
+                            and buffer_social_outstanding(self.ledger.list_jobs()) >= 3):
+                        results.append({'id': job['id'], 'status': 'waiting_dependency',
+                                        'reason': 'buffer_social_outstanding_cap'})
+                        continue
                     marker = self.root / 'social-attempts' / (job['id'] + '.json')
+                    attempt_marker = marker
+                    lineage = None
                     if marker.exists():
-                        raise ValueError('social_generation_requires_reconciliation')
-                    atomic(marker, {'status': 'in_flight', 'at': stamp()})
+                        if job.get('kind') != 'article_revision':
+                            raise ValueError('social_generation_requires_reconciliation')
+                        from revision_social_opt_in import resume_attempt
+                        resume = resume_attempt(self, job)
+                        attempt_marker, lineage = resume['path'], resume['lineage']
+                        if attempt_marker.exists():
+                            raise ValueError('social_generation_requires_reconciliation')
+                    attempt = {'status': 'in_flight', 'at': stamp()}
+                    if lineage is not None:
+                        attempt['lineage'] = lineage
+                    atomic(attempt_marker, attempt)
                     self.make_social(job)
-                    atomic(marker, {'status': 'completed', 'at': stamp()})
+                    completed = {'status': 'completed', 'at': stamp()}
+                    if lineage is not None:
+                        completed['lineage'] = lineage
+                    atomic(attempt_marker, completed)
                 elif job['stage'] == 'social_review':
                     if dispatch is not None and ('deliver', job['id'], 'social') not in actions:
                         continue
