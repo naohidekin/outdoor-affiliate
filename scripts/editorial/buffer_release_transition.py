@@ -59,15 +59,94 @@ EXPECTED_COORDINATION_PROOF_SHA256 = (
     "ef3d3089f1c535eb330e902ff39d107e548b963adcab21b2dfa2f3829efaba3f")
 
 # All V4 arming values remain absent until a separately reviewed Main change.
-REVIEWED_TRANSITION_DEPENDENCY_PATHS = None
-REVIEWED_TRANSITION_DEPENDENCY_RELEASE = None
-REVIEWED_TRANSITION_ROOT_FREEZE_PATH = None
-REVIEWED_TRANSITION_ROOT_FREEZE_SHA256 = None
-REVIEWED_TRANSITION_HANDOFF_PATH = None
-REVIEWED_TRANSITION_HANDOFF_SHA256 = None
-REVIEWED_MAIN_SOURCE_MANIFEST_PATH = None
-REVIEWED_COORDINATION_PROOF_PATH = None
-REVIEWED_COORDINATION_PROOF_SHA256 = None
+REVIEWED_TRANSITION_DEPENDENCY_PATHS = {
+    'contracts/fair-admission-contract-v1.md': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v13-stage-20261130-v1/contracts/fair-admission-contract-v1.md'),
+    'contracts/initial-snapshot-contract-v1.md': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v13-stage-20261130-v1/contracts/initial-snapshot-contract-v1.md'),
+    'installation/source-installed.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v13-stage-20261130-v1/source-installed.json'),
+    'v1/execute-camp-buffer.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v1/execute-camp-buffer.mjs'),
+    'v1/runtime.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v1/runtime.mjs'),
+    'v1/transport.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v1/transport.mjs'),
+    'v2/authority.py': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/authority.py'),
+    'v3/authority.py': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/authority.py'),
+    'v3/camp-initial-read-proof.py': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/camp-initial-read-proof.py'),
+    'v3/contract.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/contract.json'),
+    'v3/deadline.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/deadline.mjs'),
+    'v3/error-catalog.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/error-catalog.json'),
+    'v3/execute-camp-buffer.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/execute-camp-buffer.mjs'),
+    'v3/execution-policy-v1.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/execution-policy-v1.json'),
+    'v3/fixture-request.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/fixture-request.json'),
+    'v3/fixture-response.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/fixture-response.json'),
+    'v3/package.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/package.json'),
+    'v3/protocol.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/protocol.mjs'),
+    'v3/request.schema.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/request.schema.json'),
+    'v3/response.schema.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/response.schema.json'),
+    'v3/runtime.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/runtime.mjs'),
+    'v3/test/authority-fixtures.py': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/test/authority-fixtures.py'),
+    'v3/test/protocol.test.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/test/protocol.test.mjs'),
+    'v3/test/runtime.test.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/test/runtime.test.mjs'),
+    'v3/test/transport.test.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/test/transport.test.mjs'),
+    'v3/transport.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/transport.mjs'),
+    'waiter/camp-initial-read-proof.py': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/camp-initial-read-proof.py'),
+    'waiter/execute-camp-waiter.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/execute-camp-waiter.mjs'),
+    'waiter/waiter-authority.py': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/waiter-authority.py'),
+    'waiter/waiter-production-schedule.py': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/waiter-production-schedule.py'),
+    'waiter/waiter-runtime.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/waiter-runtime.mjs'),
+    'worker/release-manifest.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/release-manifest.json'),
+    'worker/src/buffer-budget-projection.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/buffer-budget-projection.mjs'),
+    'worker/src/buffer-governor.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/buffer-governor.mjs'),
+    'worker/src/camp-buffer-priority.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/camp-buffer-priority.mjs'),
+    'worker/src/camp-fair-admission.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/camp-fair-admission.mjs'),
+    'worker/src/camp-waiter-binding.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/camp-waiter-binding.mjs'),
+}
+REVIEWED_TRANSITION_DEPENDENCY_RELEASE = {'claimRoot': '/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/camp-oauth-transport-v1',
+ 'currentSha256': {'contracts/fair-admission-contract-v1.md': '240f92600605bb503b2a8566915e70dbf4c4b7ec10e269c49e91eaedfcf1d27a',
+                   'contracts/initial-snapshot-contract-v1.md': 'cbecdacb6576218f744c0dd8a82e9b2ea4002d9adea1a80ec1b3bf853912e8fe',
+                   'installation/source-installed.json': '598591a6e38377af8126c157e12635afa68f35ccc9cac337215378db5867f66e',
+                   'v2/authority.py': '8671c41753c395d56ef757ef79a2b63787d89b09074779d1d6e8707479f92840',
+                   'v3/authority.py': 'cfb974b6a7bce31ca699c735520629957a162fbbf375cb8c31cd9ca4a30590c4',
+                   'v3/camp-initial-read-proof.py': '3b9e922157e3eed866cbc11aba3af1e8d73a7aa2a4633c78a71d1580836dc10c',
+                   'v3/contract.json': '22005d861e00966c5371160b3bb5a7850f60453214d90f8161c90a95759990cf',
+                   'v3/deadline.mjs': '9487266ddc7c98ddfc62c0d9860fb3c8b48406787a78de41d5cc36ae26feb457',
+                   'v3/error-catalog.json': '173f54d16b824a6aaead05ac4a70e6b0adca09ec391de446781f62b4c3475078',
+                   'v3/execute-camp-buffer.mjs': 'b4768e3f2a656085fc8a6e95646869ed043693696d804e427b34e3153b82c682',
+                   'v3/execution-policy-v1.json': 'befd42675aa5adbc6bb9836225cd8f8f8e1a5dc58e27c017f9730c63eeeb0f9c',
+                   'v3/fixture-request.json': '38bf4f7317d77412153e7fbbb3b77ca4aec2796c7f398f44d08d569f972ae126',
+                   'v3/fixture-response.json': '54d987bc9ab465bf4cf5ee90d8e642eba05c131767179629ac6cb7f24ae32aba',
+                   'v3/package.json': '340e25faf3a558f2b9228f0ffd5c9ede8e6560a08f1d9cba29e69e4c6acf4a09',
+                   'v3/protocol.mjs': 'fad25e597812360188c30d52b9c0530f0e8666cf19d7c50d8628f05dc895b335',
+                   'v3/request.schema.json': '438ef257851089a3fd90af8cfc714379640fe26cf8a8d3ba131ea312c2016b15',
+                   'v3/response.schema.json': '4ea36cc2b746f8a166b0b2e104262c4b88bd4a18615aa936e22eb54332e9113c',
+                   'v3/runtime.mjs': '6900073fa30306e59134dcb48a952796f358a893dd5ad4512cf0c15325a24d20',
+                   'v3/test/authority-fixtures.py': '9e37706b473c803c38971eceb7e3873a1ef6494c046bbafd36279e893a6a9fa9',
+                   'v3/test/protocol.test.mjs': 'a3ad4a7fa91698ece8888024d127440be2f88947a68bc10b5d057334003f131b',
+                   'v3/test/runtime.test.mjs': 'a64c1aaf4d79f1cb18b7fb35581dd83314342b9659861b9db39ea3f74bde3cdd',
+                   'v3/test/transport.test.mjs': 'f9f694e9e320e49e405f774eb7d4ced5fcc6ff0bea5db69078286f832ae68d23',
+                   'v3/transport.mjs': 'c285db271192d1004cbf70fbdea0bdbb58d453bbe0eac91a486d54664f1474c1',
+                   'waiter/camp-initial-read-proof.py': '3b9e922157e3eed866cbc11aba3af1e8d73a7aa2a4633c78a71d1580836dc10c',
+                   'waiter/execute-camp-waiter.mjs': '55264f38c347155cc7e02114a5c57906f9bbf428a8b9a0520ce9bb6aa1da3483',
+                   'waiter/waiter-authority.py': '6aaafc0768c0017ad8be21c4dfc5047b8febb63b4e8a716288a4a840c3e04386',
+                   'waiter/waiter-production-schedule.py': 'd441071b47932ad2672f1c7ad73b207e55b5fbc898db5eb5e2dc0b9c9f9ab5ba',
+                   'waiter/waiter-runtime.mjs': '72a5c06d9fa6f9696f0dfb1fbe1d54af1f397572f07f10866baa3d4d97ad4002',
+                   'worker/release-manifest.json': '165710646cb70f741d74aab48a3baf11a6a06cca8220003d9a3989b60a6a9b0e',
+                   'worker/src/buffer-budget-projection.mjs': '025f72a3173755061dcadc13afcfd41c145284f9228637953fe1d22aac43fdc8',
+                   'worker/src/buffer-governor.mjs': '0b9d7b4add19dd94c3138f3daad67c8ae8592f9ccb19a457dd67b866a3e92552',
+                   'worker/src/camp-buffer-priority.mjs': 'edd6c89655b87cca555ed18195521a72c385407b6d90d231b598a4b6ea702491',
+                   'worker/src/camp-fair-admission.mjs': '8aeadaf122acd10bfd41cf54454d4ccf11c74fd9a7dad75a88124a0527b574c2',
+                   'worker/src/camp-waiter-binding.mjs': '463530a0f5449dc5f1684f21131f90ae5311fcf3353c5da2a4bc65271326681b'},
+ 'entrypoint': 'v3/execute-camp-buffer.mjs',
+ 'operationNamespace': 'camp-buffer:v1',
+ 'previousSha256': {'v1/execute-camp-buffer.mjs': 'b4768e3f2a656085fc8a6e95646869ed043693696d804e427b34e3153b82c682',
+                    'v1/runtime.mjs': '594e06b8ce3580b9a3c29b69f23e7d8becfe793fc92bcaf16300abade1ea305f',
+                    'v1/transport.mjs': 'cda60e3b8d4016b27f334ae000cf42042b2db38459b49762aa765a0dc27c9cb2'},
+ 'reviewId': 'buffer-fair-admission-v13-20261130',
+ 'schemaVersion': 1}
+REVIEWED_TRANSITION_ROOT_FREEZE_PATH = Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v13-stage-20261130-v1/camp-owner-oauth-release-freeze-v3.json')
+REVIEWED_TRANSITION_ROOT_FREEZE_SHA256 = 'f62ea32fc4d0aa4b788aa081eebc9c184a741f1b34016148fd8b0253e91f7726'
+REVIEWED_TRANSITION_HANDOFF_PATH = Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v13-stage-20261130-v1/root-general-v13-handoff.json')
+REVIEWED_TRANSITION_HANDOFF_SHA256 = 'd4a3da6b38915d050a9126767dbc792e79a38437f56eaf1b0580549881fabc02'
+REVIEWED_MAIN_SOURCE_MANIFEST_PATH = Path('/Users/yuueikaiakabaneshounikakurinikku/Library/Application Support/CampGearLabCodex/editorial/buffer-preflight-reconciliation/main-source-manifest-v2.json')
+REVIEWED_COORDINATION_PROOF_PATH = Path('/Users/yuueikaiakabaneshounikakurinikku/Library/Application Support/CampGearLabCodex/editorial/buffer-preflight-reconciliation/coordination-instruction-proof-v1.json')
+REVIEWED_COORDINATION_PROOF_SHA256 = 'ef3d3089f1c535eb330e902ff39d107e548b963adcab21b2dfa2f3829efaba3f'
 
 MAIN_SOURCE_REQUIRED_PATHS = frozenset({
     "package.json",

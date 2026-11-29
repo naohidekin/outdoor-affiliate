@@ -10,8 +10,7 @@ import subprocess
 
 NODE = "/usr/local/bin/node"
 NODE_ARGUMENTS = ("--dns-result-order=ipv4first", "--disable-warning=ExperimentalWarning")
-ENTRYPOINT = ("/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/"
-              ".local/camp-oauth-transport-v2/execute-camp-buffer.mjs")
+ENTRYPOINT = '/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/execute-camp-buffer.mjs'
 OWNER_HOME = "/Users/yuueikaiakabaneshounikakurinikku"
 ORGANIZATION_ID = "6adf7fbb37d17051a678fba0"
 CHANNEL_ID = "6adfd45e2f1f5ed648e05a86"
@@ -44,9 +43,89 @@ _OWNER_ERRORS = {
 # Armed only after the fixed Root initial-snapshot release and all transitive
 # source leaves receive an independent byte review. Partial configuration is
 # unavailable and never falls back to sending the new method to the old CLI.
-REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT = None
-REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS = None
-REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256 = None
+REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT = Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/execute-camp-buffer.mjs')
+REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS = {
+    'authority': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/authority.py'),
+    'claim': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/transport.mjs'),
+    'contract': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v13-stage-20261130-v1/contracts/initial-snapshot-contract-v1.md'),
+    'deadline': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/deadline.mjs'),
+    'entrypoint': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/execute-camp-buffer.mjs'),
+    'errorCatalog': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/error-catalog.json'),
+    'executionPolicy': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/execution-policy-v1.json'),
+    'frozen_00': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v13-stage-20261130-v1/contracts/fair-admission-contract-v1.md'),
+    'frozen_02': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v13-stage-20261130-v1/source-installed.json'),
+    'frozen_03': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v1/execute-camp-buffer.mjs'),
+    'frozen_04': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v1/runtime.mjs'),
+    'frozen_05': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v1/transport.mjs'),
+    'frozen_06': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/authority.py'),
+    'frozen_14': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/fixture-request.json'),
+    'frozen_15': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/fixture-response.json'),
+    'frozen_16': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/package.json'),
+    'frozen_18': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/request.schema.json'),
+    'frozen_19': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/response.schema.json'),
+    'frozen_21': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/test/authority-fixtures.py'),
+    'frozen_22': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/test/protocol.test.mjs'),
+    'frozen_23': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/test/runtime.test.mjs'),
+    'frozen_24': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/test/transport.test.mjs'),
+    'frozen_26': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/camp-initial-read-proof.py'),
+    'frozen_27': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/execute-camp-waiter.mjs'),
+    'frozen_28': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/waiter-authority.py'),
+    'frozen_29': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/waiter-production-schedule.py'),
+    'frozen_30': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-fair-admission-v1/waiter-runtime.mjs'),
+    'frozen_31': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/release-manifest.json'),
+    'frozen_32': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/buffer-budget-projection.mjs'),
+    'frozen_34': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/camp-buffer-priority.mjs'),
+    'frozen_35': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/camp-fair-admission.mjs'),
+    'frozen_36': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/camp-waiter-binding.mjs'),
+    'governor': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-fair-admission-v13-20261129/src/buffer-governor.mjs'),
+    'initialReadProof': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/camp-initial-read-proof.py'),
+    'ownerContract': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/contract.json'),
+    'query': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/protocol.mjs'),
+    'receipt': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/transport.mjs'),
+    'runtime': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/runtime.mjs'),
+    'sanitizer': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/protocol.mjs'),
+    'transport': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v3/transport.mjs'),
+}
+REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256 = {'authority': 'cfb974b6a7bce31ca699c735520629957a162fbbf375cb8c31cd9ca4a30590c4',
+ 'claim': 'c285db271192d1004cbf70fbdea0bdbb58d453bbe0eac91a486d54664f1474c1',
+ 'contract': 'cbecdacb6576218f744c0dd8a82e9b2ea4002d9adea1a80ec1b3bf853912e8fe',
+ 'deadline': '9487266ddc7c98ddfc62c0d9860fb3c8b48406787a78de41d5cc36ae26feb457',
+ 'entrypoint': 'b4768e3f2a656085fc8a6e95646869ed043693696d804e427b34e3153b82c682',
+ 'errorCatalog': '173f54d16b824a6aaead05ac4a70e6b0adca09ec391de446781f62b4c3475078',
+ 'executionPolicy': 'befd42675aa5adbc6bb9836225cd8f8f8e1a5dc58e27c017f9730c63eeeb0f9c',
+ 'frozen_00': '240f92600605bb503b2a8566915e70dbf4c4b7ec10e269c49e91eaedfcf1d27a',
+ 'frozen_02': '598591a6e38377af8126c157e12635afa68f35ccc9cac337215378db5867f66e',
+ 'frozen_03': 'b4768e3f2a656085fc8a6e95646869ed043693696d804e427b34e3153b82c682',
+ 'frozen_04': '594e06b8ce3580b9a3c29b69f23e7d8becfe793fc92bcaf16300abade1ea305f',
+ 'frozen_05': 'cda60e3b8d4016b27f334ae000cf42042b2db38459b49762aa765a0dc27c9cb2',
+ 'frozen_06': '8671c41753c395d56ef757ef79a2b63787d89b09074779d1d6e8707479f92840',
+ 'frozen_14': '38bf4f7317d77412153e7fbbb3b77ca4aec2796c7f398f44d08d569f972ae126',
+ 'frozen_15': '54d987bc9ab465bf4cf5ee90d8e642eba05c131767179629ac6cb7f24ae32aba',
+ 'frozen_16': '340e25faf3a558f2b9228f0ffd5c9ede8e6560a08f1d9cba29e69e4c6acf4a09',
+ 'frozen_18': '438ef257851089a3fd90af8cfc714379640fe26cf8a8d3ba131ea312c2016b15',
+ 'frozen_19': '4ea36cc2b746f8a166b0b2e104262c4b88bd4a18615aa936e22eb54332e9113c',
+ 'frozen_21': '9e37706b473c803c38971eceb7e3873a1ef6494c046bbafd36279e893a6a9fa9',
+ 'frozen_22': 'a3ad4a7fa91698ece8888024d127440be2f88947a68bc10b5d057334003f131b',
+ 'frozen_23': 'a64c1aaf4d79f1cb18b7fb35581dd83314342b9659861b9db39ea3f74bde3cdd',
+ 'frozen_24': 'f9f694e9e320e49e405f774eb7d4ced5fcc6ff0bea5db69078286f832ae68d23',
+ 'frozen_26': '3b9e922157e3eed866cbc11aba3af1e8d73a7aa2a4633c78a71d1580836dc10c',
+ 'frozen_27': '55264f38c347155cc7e02114a5c57906f9bbf428a8b9a0520ce9bb6aa1da3483',
+ 'frozen_28': '6aaafc0768c0017ad8be21c4dfc5047b8febb63b4e8a716288a4a840c3e04386',
+ 'frozen_29': 'd441071b47932ad2672f1c7ad73b207e55b5fbc898db5eb5e2dc0b9c9f9ab5ba',
+ 'frozen_30': '72a5c06d9fa6f9696f0dfb1fbe1d54af1f397572f07f10866baa3d4d97ad4002',
+ 'frozen_31': '165710646cb70f741d74aab48a3baf11a6a06cca8220003d9a3989b60a6a9b0e',
+ 'frozen_32': '025f72a3173755061dcadc13afcfd41c145284f9228637953fe1d22aac43fdc8',
+ 'frozen_34': 'edd6c89655b87cca555ed18195521a72c385407b6d90d231b598a4b6ea702491',
+ 'frozen_35': '8aeadaf122acd10bfd41cf54454d4ccf11c74fd9a7dad75a88124a0527b574c2',
+ 'frozen_36': '463530a0f5449dc5f1684f21131f90ae5311fcf3353c5da2a4bc65271326681b',
+ 'governor': '0b9d7b4add19dd94c3138f3daad67c8ae8592f9ccb19a457dd67b866a3e92552',
+ 'initialReadProof': '3b9e922157e3eed866cbc11aba3af1e8d73a7aa2a4633c78a71d1580836dc10c',
+ 'ownerContract': '22005d861e00966c5371160b3bb5a7850f60453214d90f8161c90a95759990cf',
+ 'query': 'fad25e597812360188c30d52b9c0530f0e8666cf19d7c50d8628f05dc895b335',
+ 'receipt': 'c285db271192d1004cbf70fbdea0bdbb58d453bbe0eac91a486d54664f1474c1',
+ 'runtime': '6900073fa30306e59134dcb48a952796f358a893dd5ad4512cf0c15325a24d20',
+ 'sanitizer': 'fad25e597812360188c30d52b9c0530f0e8666cf19d7c50d8628f05dc895b335',
+ 'transport': 'c285db271192d1004cbf70fbdea0bdbb58d453bbe0eac91a486d54664f1474c1'}
 INITIAL_SNAPSHOT_CONTRACT_SHA256 = (
     "cbecdacb6576218f744c0dd8a82e9b2ea4002d9adea1a80ec1b3bf853912e8fe")
 INITIAL_SNAPSHOT_REQUIRED_SOURCE_ROLES = frozenset({

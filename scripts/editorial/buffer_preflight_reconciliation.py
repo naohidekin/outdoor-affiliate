@@ -97,7 +97,7 @@ REVIEWED_DEPENDENCY_RELEASE = {'claimRoot': '/Users/yuueikaiakabaneshounikakurin
  'schemaVersion': 1}
 REVIEWED_OWNER_FREEZE_RECEIPT_PATH = Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v12-cutover-20261129/camp-owner-oauth-release-freeze-v2.json')
 REVIEWED_OWNER_FREEZE_RECEIPT_SHA256 = 'e39f88c234e497340e20193845142aea6ed0a66bb161d4b4915fe5658dc9b78e'
-REVIEWED_PRIORITY_STATUS_CONTRACT = {'ownerReleaseSha256': '2d0fd3fd116b0374c4d8bf867f4fd63ea9e3fd67d087410aa3b167cd3ed8e2dc',
+REVIEWED_PRIORITY_STATUS_CONTRACT = {'ownerReleaseSha256': '165710646cb70f741d74aab48a3baf11a6a06cca8220003d9a3989b60a6a9b0e',
  'predicateId': 'camp-buffer-priority-v1',
  'predicateSha256': 'edd6c89655b87cca555ed18195521a72c385407b6d90d231b598a4b6ea702491',
  'schemaVersion': 1}
