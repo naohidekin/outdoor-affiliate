@@ -108,7 +108,12 @@ class ReconciliationTests(unittest.TestCase):
                           patch.object(recovery, "OWNER_ROOT", self.owner),
                           patch.object(recovery, "OWNER_ENTRYPOINT", self.v2_entrypoint),
                           patch.object(recovery, "V1_ENTRYPOINT", self.v1_entrypoint),
-                          patch.object(recovery, "CODE_PATHS", self.code_paths)]
+                          patch.object(recovery, "CODE_PATHS", self.code_paths),
+                          patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", None),
+                          patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", None),
+                          patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_PATH", None),
+                          patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_SHA256", None),
+                          patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT", None)]
         for item in self.constants:
             item.start()
 

@@ -26,7 +26,18 @@ CHANNEL = '6adfd45e2f1f5ed648e05a86'
 
 class BufferSocialCoreTests(unittest.TestCase):
     def setUp(self):
+        from unittest.mock import patch
+        import buffer_preflight_reconciliation as recovery
         test_runtime.RuntimeTests.setUp(self)
+        self.recovery_constants = [
+            patch.object(recovery, 'REVIEWED_DEPENDENCY_PATHS', None),
+            patch.object(recovery, 'REVIEWED_DEPENDENCY_RELEASE', None),
+            patch.object(recovery, 'REVIEWED_OWNER_FREEZE_RECEIPT_PATH', None),
+            patch.object(recovery, 'REVIEWED_OWNER_FREEZE_RECEIPT_SHA256', None),
+            patch.object(recovery, 'REVIEWED_PRIORITY_STATUS_CONTRACT', None),
+        ]
+        for item in self.recovery_constants:
+            item.start()
         self.config.update(
             executionPolicy={'mode': 'deterministic', 'suspended': False,
                              'exceptions': {'autoAI': False}},
@@ -53,6 +64,8 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.models.draft = draft
 
     def tearDown(self):
+        for item in reversed(self.recovery_constants):
+            item.stop()
         test_runtime.RuntimeTests.tearDown(self)
 
     def published_job(self):
