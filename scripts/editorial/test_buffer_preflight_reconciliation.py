@@ -119,13 +119,17 @@ class ReconciliationTests(unittest.TestCase):
         recovery.TARGETS.update(self.original_targets)
         self.tmp.cleanup()
 
-    def _status(self, *, available, refresh, priority=None, updated_at=None):
+    def _status(self, *, available, refresh, priority=None, updated_at=None,
+                auth_expires_at=None):
         if self.status.exists():
             self.status.unlink()
         value = {"connected": True, "schedulingEnabled": True,
             "updatedAt": updated_at or NOW.astimezone(timezone.utc).isoformat(),
             "bufferGovernor": {"state": "active", "canSpend": True, "available": available,
-                               "auth": {"state": "ready", "refreshRequired": refresh}}}
+                               "auth": {"state": "ready", "refreshRequired": refresh,
+                                        "expiresAt": auth_expires_at or (
+                                            NOW + timedelta(hours=1)).astimezone(
+                                                timezone.utc).isoformat()}}}
         if priority is not None:
             value["campBufferPriority"] = priority
         write(self.status, value)
@@ -389,6 +393,45 @@ class ReconciliationTests(unittest.TestCase):
             self.assertEqual({"ready": False, "reason": "buffer_owner_priority_work"},
                              recovery.initial_readiness(NOW))
 
+    def test_armed_auth_expiry_recomputes_refresh_cost_at_sixty_second_boundary(self):
+        contract = self._priority_contract()
+        priority = self._priority_status()
+        with patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT", contract):
+            self._status(
+                available=8, refresh=False, priority=priority,
+                auth_expires_at=(NOW + timedelta(seconds=61)).astimezone(timezone.utc).isoformat())
+            self.assertEqual({"ready": True}, recovery.initial_readiness(NOW))
+
+            for expiry in (NOW + timedelta(seconds=60), NOW - timedelta(seconds=1)):
+                with self.subTest(expiry=expiry):
+                    self._status(
+                        available=8, refresh=False, priority=priority,
+                        auth_expires_at=expiry.astimezone(timezone.utc).isoformat())
+                    self.assertEqual(
+                        {"ready": False, "reason": "buffer_owner_headroom_wait",
+                         "available": 8, "required": 9},
+                        recovery.initial_readiness(NOW))
+
+            self._status(
+                available=8, refresh=True, priority=priority,
+                auth_expires_at=(NOW + timedelta(hours=1)).astimezone(timezone.utc).isoformat())
+            self.assertEqual(
+                {"ready": False, "reason": "buffer_owner_headroom_wait",
+                 "available": 8, "required": 9}, recovery.initial_readiness(NOW))
+
+            for expiry in (None, "malformed", "2026-11-29T12:00:00+09:00"):
+                value = {"connected": True, "schedulingEnabled": True,
+                         "updatedAt": NOW.astimezone(timezone.utc).isoformat(),
+                         "campBufferPriority": priority,
+                         "bufferGovernor": {"state": "active", "canSpend": True,
+                             "available": 9, "auth": {"state": "ready",
+                                 "refreshRequired": False, "expiresAt": expiry}}}
+                self.status.unlink()
+                write(self.status, value)
+                self.assertEqual(
+                    {"ready": False, "reason": "buffer_owner_status_unready"},
+                    recovery.initial_readiness(NOW))
+
     def test_armed_priority_status_missing_mismatch_or_expired_waits(self):
         contract = self._priority_contract()
         cases = [
@@ -400,6 +443,7 @@ class ReconciliationTests(unittest.TestCase):
             self._priority_status(observedAt=NOW.replace(tzinfo=None).isoformat(),
                                   expiresAt=(NOW.replace(tzinfo=None)
                                              + timedelta(seconds=120)).isoformat()),
+            self._priority_status(schemaVersion=True),
             {**self._priority_status(), "extra": True},
             self._priority_status(state="unknown"),
         ]
@@ -419,6 +463,27 @@ class ReconciliationTests(unittest.TestCase):
             self.assertEqual({"ready": False, "reason": "buffer_owner_status_stale"},
                              recovery.initial_readiness(NOW))
             self.status.unlink()
+            self.assertEqual(
+                {"ready": False, "reason": "buffer_owner_priority_status_wait"},
+                recovery.initial_readiness(NOW))
+
+            write(self.status, [])
+            self.assertEqual(
+                {"ready": False, "reason": "buffer_owner_priority_status_wait"},
+                recovery.initial_readiness(NOW))
+            self.status.unlink()
+            write(self.status, {
+                "connected": True, "schedulingEnabled": True,
+                "updatedAt": NOW.astimezone(timezone.utc).isoformat(),
+                "campBufferPriority": self._priority_status(),
+                "bufferGovernor": [{"unexpected": True}]})
+            self.assertEqual(
+                {"ready": False, "reason": "buffer_owner_priority_status_wait"},
+                recovery.initial_readiness(NOW))
+
+        invalid_expected = {**contract, "schemaVersion": True}
+        self._status(available=9, refresh=False, priority=self._priority_status())
+        with patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT", invalid_expected):
             self.assertEqual(
                 {"ready": False, "reason": "buffer_owner_priority_status_wait"},
                 recovery.initial_readiness(NOW))

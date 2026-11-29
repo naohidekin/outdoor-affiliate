@@ -785,6 +785,36 @@ class BufferSocialCoreTests(unittest.TestCase):
         publisher.assert_called_once()
         self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
 
+    def test_malformed_due_time_armed_waits_but_unarmed_keeps_legacy_path(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        job['stage'] = 'social_scheduled'
+        job['social']['bufferSchedule'] = {'nextCheckAt': 'malformed', 'duePolls': 0}
+        self._save(job)
+        marker = (self.runtime.root / 'buffer-publications' /
+                  (job['social']['revision'] + '.json'))
+        atomic(marker, {'revision': job['social']['revision'], 'phase': 'scheduled',
+                        'pending': None, 'bufferRequests': 2, 'polls': 0,
+                        'preflightAt': NOW.isoformat(),
+                        'sharedRateLimits': [], 'retryAfter': None})
+        before = marker.read_bytes()
+        publisher = Mock(side_effect=ValueError('legacy_malformed_path'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        waiting = {'ready': False, 'reason': 'buffer_owner_priority_status_wait'}
+        with patch.object(self.runtime, '_buffer_scheduled_readiness',
+                          return_value=waiting) as readiness:
+            self.assertEqual({'status': 'waiting_dependency',
+                              'reason': 'buffer_owner_priority_status_wait'},
+                             self.runtime.publish_buffer_social(job, now=NOW))
+        readiness.assert_called_once_with(NOW, 0)
+        publisher.assert_not_called()
+        self.assertEqual(before, marker.read_bytes())
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
+        with self.assertRaisesRegex(ValueError, 'legacy_malformed_path'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        publisher.assert_called_once()
+
     def test_verified_and_unverified_markers_exclude_due_priority_gate(self):
         from unittest.mock import Mock, patch
         job, period = self._owner_not_sent_fixture()

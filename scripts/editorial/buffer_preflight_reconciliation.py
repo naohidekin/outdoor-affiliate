@@ -177,6 +177,7 @@ def _priority_status_readiness(status, now):
     expected_fields = {"schemaVersion", "predicateId", "predicateSha256",
                        "ownerReleaseSha256"}
     if (not isinstance(expected, dict) or set(expected) != expected_fields
+            or type(expected.get("schemaVersion")) is not int
             or expected.get("schemaVersion") != 1
             or not isinstance(expected.get("predicateId"), str)
             or re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", expected["predicateId"]) is None
@@ -187,6 +188,7 @@ def _priority_status_readiness(status, now):
     value = status.get("campBufferPriority")
     fields = expected_fields | {"observedAt", "state", "expiresAt"}
     if (not isinstance(value, dict) or set(value) != fields
+            or type(value.get("schemaVersion")) is not int
             or any(value.get(key) != expected[key] for key in expected_fields)
             or value.get("observedAt") != status.get("updatedAt")
             or value.get("state") not in ("clear", "blocked", "unavailable")):
@@ -218,7 +220,14 @@ def _status_readiness(now, graphql_calls=8):
         if REVIEWED_PRIORITY_STATUS_CONTRACT is not None:
             return {"ready": False, "reason": "buffer_owner_priority_status_wait"}
         raise
-    governor, auth = status.get("bufferGovernor"), (status.get("bufferGovernor") or {}).get("auth")
+    if REVIEWED_PRIORITY_STATUS_CONTRACT is not None:
+        if not isinstance(status, dict) or not isinstance(status.get("bufferGovernor"), dict):
+            return {"ready": False, "reason": "buffer_owner_priority_status_wait"}
+        governor = status["bufferGovernor"]
+        auth = governor.get("auth")
+    else:
+        governor = status.get("bufferGovernor")
+        auth = (status.get("bufferGovernor") or {}).get("auth")
     try:
         observed = datetime.fromisoformat(status["updatedAt"].replace("Z", "+00:00"))
         age = now.astimezone(timezone.utc) - observed
@@ -230,9 +239,20 @@ def _status_readiness(now, graphql_calls=8):
     if priority is not None and priority.get("ready") is not True:
         return priority
     refresh = auth.get("refreshRequired") if isinstance(auth, dict) else None
-    if REVIEWED_PRIORITY_STATUS_CONTRACT is not None and type(refresh) is not bool:
-        return {"ready": False, "reason": "buffer_owner_status_unready"}
-    minimum = graphql_calls + (0 if refresh is False else 1)
+    if REVIEWED_PRIORITY_STATUS_CONTRACT is not None:
+        if type(refresh) is not bool:
+            return {"ready": False, "reason": "buffer_owner_status_unready"}
+        try:
+            expires = datetime.fromisoformat(auth["expiresAt"].replace("Z", "+00:00"))
+            current = now.astimezone(timezone.utc)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return {"ready": False, "reason": "buffer_owner_status_unready"}
+        if expires.utcoffset() != timedelta(0):
+            return {"ready": False, "reason": "buffer_owner_status_unready"}
+        refresh_cost = 1 if refresh or current >= expires - timedelta(seconds=60) else 0
+    else:
+        refresh_cost = 0 if refresh is False else 1
+    minimum = graphql_calls + refresh_cost
     if not (status.get("connected") is True and status.get("schedulingEnabled") is True
             and isinstance(governor, dict) and governor.get("state") == "active"
             and governor.get("canSpend") is True and isinstance(auth, dict)
@@ -258,6 +278,8 @@ def scheduled_readiness(now, graphql_calls):
     """Armed-only gate for a due scheduled readback; legacy v1 remains unchanged."""
     if REVIEWED_PRIORITY_STATUS_CONTRACT is None:
         return None
+    if graphql_calls not in (1, 2):
+        return {"ready": False, "reason": "buffer_owner_priority_status_wait"}
     return _status_readiness(now, graphql_calls)
 
 

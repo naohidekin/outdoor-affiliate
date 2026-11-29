@@ -3404,15 +3404,19 @@ class Runtime:
         schedule = (current.get('social') or {}).get('bufferSchedule') or {}
         try:
             due = datetime.fromisoformat(schedule['nextCheckAt'].replace('Z', '+00:00'))
-            if (due.tzinfo is None or due.utcoffset() is None or now < due):
+            if due.tzinfo is None or due.utcoffset() is None:
+                return 0
+            if now < due:
                 return None
             marker_next = before.get('nextCheckAt')
             if marker_next is not None:
                 marker_due = datetime.fromisoformat(marker_next.replace('Z', '+00:00'))
-                if (marker_due.tzinfo is None or marker_due.utcoffset() is None or now < marker_due):
+                if marker_due.tzinfo is None or marker_due.utcoffset() is None:
+                    return 0
+                if now < marker_due:
                     return None
         except (AttributeError, KeyError, TypeError, ValueError):
-            return None
+            return 0
         try:
             preflight = datetime.fromisoformat(before['preflightAt'].replace('Z', '+00:00'))
             if preflight.tzinfo is not None and preflight.utcoffset() is not None:
