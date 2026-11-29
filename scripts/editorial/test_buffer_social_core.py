@@ -277,6 +277,23 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.assertFalse((self.runtime.root / 'buffer-publications' /
                           (job['social']['revision'] + '.json')).exists())
 
+    def test_source_rebind_cache_never_intercepts_new_marker_admission(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake()
+        self.runtime.buffer_admission_client = hint
+        self.runtime._buffer_initial_readiness = lambda _now: {
+            'ready': False, 'reason': 'buffer_owner_headroom_wait'}
+        with unittest.mock.patch(
+                'buffer_dispatcher_source_rebind.source_rebind_enabled',
+                return_value=True), \
+             unittest.mock.patch.object(
+                 self.runtime, '_buffer_admission_cache',
+                 side_effect=AssertionError('new marker must not use legacy cache')):
+            result = self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_owner_headroom_wait'}, result)
+        self.assertEqual(1, len(hint.upserts))
+
     def test_admission_rejection_falls_through_to_existing_root_wait(self):
         job = self._approved_buffer_job()
         hint = AdmissionFake(upsert=False)
@@ -1362,6 +1379,258 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.assertTrue(all(call.args[2] == gate_now for call in readiness.call_args_list))
         self.assertEqual([18], list(
             self.runtime.ledger.inspect_buffer_requests(period)['reservations'].values()))
+
+    def test_admission_enabled_reconciled_dedup_plans_metadata_and_production(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        publisher = Mock(side_effect=AssertionError('publisher must not run in plan'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        candidate = self.runtime.ledger.create_candidate(
+            {'slug': 'admission-metadata-does-not-starve',
+             'title': 'Admission metadata does not starve'})
+        self.config['generationEnabled'] = True
+        gate_now = NOW + timedelta(minutes=2)
+        self.runtime.clock = Mock(return_value=gate_now)
+        state = {'ready': False, 'reason': 'buffer_owner_headroom_wait'}
+        with patch('buffer_preflight_reconciliation.readiness', return_value=state), \
+             patch('buffer_admission_client.BufferAdmissionClient.enabled', return_value=True), \
+             patch('buffer_dispatcher_source_rebind.source_rebind_enabled',
+                   return_value=True):
+            plan = DeterministicDispatcher(self.runtime).plan(gate_now)
+        self.assertIn({'kind': 'register_buffer_admission', 'jobId': job['id']},
+                      plan['actions'])
+        self.assertTrue(any(action.get('kind') == 'produce'
+                            for action in plan['actions']))
+        self.assertFalse(any(item.get('jobId') == job['id']
+                             for item in plan.get('waiting', [])))
+        publisher.assert_not_called()
+        self.assertEqual([18], list(
+            self.runtime.ledger.inspect_buffer_requests(period)['reservations'].values()))
+
+    def test_admission_metadata_tick_reaches_hint_without_buffer_claim_or_hold(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        hint = AdmissionFake(upsert=True, wait=True)
+        self.runtime.buffer_admission_client = hint
+        publisher = Mock(side_effect=AssertionError('Buffer HTTP must not run'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        candidate = self.runtime.ledger.create_candidate(
+            {'slug': 'admission-metadata-tick-production',
+             'title': 'Admission metadata tick production'})
+        self.config['generationEnabled'] = True
+        self.runtime.produce = Mock(return_value={'status': 'completed'})
+        gate_now = NOW + timedelta(minutes=2)
+        self.runtime.clock = Mock(return_value=gate_now)
+        state = {'ready': False, 'reason': 'buffer_owner_headroom_wait'}
+        with patch.dict('buffer_preflight_reconciliation.TARGETS', {
+                job['id']: job['social']['revision']}), \
+             patch('buffer_preflight_reconciliation.admission_eligibility',
+                   return_value={'eligible': True}), \
+             patch('buffer_preflight_reconciliation.readiness', return_value=state), \
+             patch('buffer_preflight_reconciliation.status_observed_after',
+                   return_value={'ready': True}), \
+             patch('buffer_admission_client.BufferAdmissionClient.enabled', return_value=True), \
+             patch('buffer_dispatcher_source_rebind.source_rebind_enabled',
+                   return_value=True), \
+             patch.object(self.runtime, '_buffer_admission_cache', return_value={
+                 'call': True, 'caseSha256': 'a' * 64,
+                 'bindingSha256': 'b' * 64, 'folder': self.runtime.root}), \
+             patch.object(self.runtime, '_buffer_admission_record',
+                          side_effect=lambda _cache, value, *_args: value), \
+             patch('buffer_preflight_reconciliation.claim') as claim, \
+             patch('runtime.collect_daily_metrics', return_value={'status': 'not_due'}), \
+             patch.object(self.runtime, '_prepare_existing_improvement',
+                          return_value={'status': 'not_due'}), \
+             patch.object(self.runtime, '_post_publication_audits', return_value=[]):
+            result = self.runtime.tick()
+        self.assertIn({'kind': 'register_buffer_admission', 'jobId': job['id']},
+                      result['dispatch']['actions'])
+        self.assertTrue(any(action.get('kind') == 'produce'
+                            for action in result['dispatch']['actions']))
+        self.assertEqual(1, len(hint.upserts))
+        self.assertEqual(('initial_schedule', 8), hint.upserts[0][1:3])
+        publisher.assert_not_called()
+        claim.assert_not_called()
+        self.runtime.produce.assert_called_once_with(limit=1)
+        self.assertEqual([18], list(
+            self.runtime.ledger.inspect_buffer_requests(period)['reservations'].values()))
+
+    def _admission_metadata_fixture(self, job):
+        import buffer_preflight_reconciliation as recovery
+        import buffer_dispatcher_source_rebind as rebind
+        main_ready = self.runtime.root / 'fixture-main-ready.json'
+        atomic(main_ready, {'fixture': 'main-ready-v5'})
+        authorization = (self.runtime.root / 'buffer-preflight-reconciliation' /
+                         rebind.REBIND_NAME)
+        atomic(authorization, {'fixture': 'authorization-v5'})
+        status_path = self.runtime.root / 'fixture-owner-status.json'
+        status = {
+            'connected': True, 'schedulingEnabled': True,
+            'updatedAt': NOW.astimezone(timezone.utc).isoformat(),
+            'bufferGovernor': {
+                'state': 'active', 'canSpend': True, 'used': 4,
+                'available': 8, 'held': 0,
+                'windows': [{'seconds': 900, 'limit': 12, 'used': 4}],
+                'oauthWindows': [{'seconds': 900, 'limit': 12, 'used': 0}],
+                'auth': {'state': 'ready', 'grantId': 'grant-v13',
+                         'expiresAt': (NOW + timedelta(hours=1)).isoformat(),
+                         'refreshRequired': False}},
+            'campBufferPriority': {
+                'schemaVersion': 1, 'predicateId': 'camp-buffer-priority-v1',
+                'predicateSha256': 'a' * 64, 'ownerReleaseSha256': 'b' * 64,
+                'state': 'clear',
+                'observedAt': NOW.astimezone(timezone.utc).isoformat(),
+                'expiresAt': (NOW + timedelta(seconds=90)).isoformat()},
+        }
+        atomic(status_path, status)
+        case = {'jobId': job['id'], 'revision': job['social']['revision'],
+                'approvalRequestId': job['social']['approval']['request_id']}
+        before = self.runtime._buffer_request_snapshot(job['social']['revision'])
+        return case, before, main_ready, status_path, status
+
+    def test_admission_metadata_active_renewal_and_semantic_binding(self):
+        from unittest.mock import patch
+        import buffer_preflight_reconciliation as recovery
+        job, _period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        case, before, main_ready, status_path, status = self._admission_metadata_fixture(job)
+        with patch('runtime.BUFFER_ADMISSION_MAIN_READY', main_ready), \
+             patch.object(recovery, 'STATUS_PATH', status_path):
+            cache = self.runtime._buffer_admission_cache(case, before, NOW)
+            self.assertTrue(cache['call'])
+            expires = (NOW + timedelta(seconds=390)).isoformat()
+            result = self.runtime._buffer_admission_record(
+                cache, {'accepted': True, 'status': 'active', 'expiresAt': expires},
+                case, 'initial_schedule', NOW)
+            self.assertTrue(result['accepted'])
+            self.assertFalse(self.runtime._buffer_admission_cache(
+                case, before, NOW + timedelta(seconds=269))['call'])
+            status['updatedAt'] = (NOW + timedelta(minutes=1)).isoformat()
+            status['campBufferPriority']['observedAt'] = status['updatedAt']
+            status['campBufferPriority']['expiresAt'] = (
+                NOW + timedelta(minutes=1, seconds=90)).isoformat()
+            atomic(status_path, status)
+            self.assertFalse(self.runtime._buffer_admission_cache(
+                case, before, NOW + timedelta(seconds=269))['call'])
+            self.assertTrue(self.runtime._buffer_admission_cache(
+                case, before, NOW + timedelta(seconds=270))['call'])
+            status['bufferGovernor']['available'] = 7
+            status['bufferGovernor']['used'] = 5
+            atomic(status_path, status)
+            self.assertTrue(self.runtime._buffer_admission_cache(
+                case, before, NOW + timedelta(seconds=30))['call'])
+
+    def test_admission_metadata_same_tick_never_renews_short_active_ticket(self):
+        from unittest.mock import patch
+        import buffer_preflight_reconciliation as recovery
+        job, _period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        case, before, main_ready, status_path, _status = self._admission_metadata_fixture(job)
+        with patch('runtime.BUFFER_ADMISSION_MAIN_READY', main_ready), \
+             patch.object(recovery, 'STATUS_PATH', status_path):
+            cache = self.runtime._buffer_admission_cache(case, before, NOW)
+            self.runtime._buffer_admission_record(
+                cache, {'accepted': True, 'status': 'active',
+                        'expiresAt': (NOW + timedelta(seconds=60)).isoformat()},
+                case, 'initial_schedule', NOW)
+            self.assertFalse(self.runtime._buffer_admission_cache(
+                case, before, NOW)['call'])
+
+    def test_admission_metadata_known_wait_and_unknown_require_correct_retry_trigger(self):
+        from unittest.mock import patch
+        import buffer_preflight_reconciliation as recovery
+        job, _period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        case, before, main_ready, status_path, _status = self._admission_metadata_fixture(job)
+        with patch('runtime.BUFFER_ADMISSION_MAIN_READY', main_ready), \
+             patch.object(recovery, 'STATUS_PATH', status_path):
+            cache = self.runtime._buffer_admission_cache(case, before, NOW)
+            self.runtime._buffer_admission_record(
+                cache, {'accepted': False, 'wait': True,
+                        'reason': 'buffer_admission_wait_root_turn'},
+                case, 'initial_schedule', NOW)
+            self.assertFalse(self.runtime._buffer_admission_cache(
+                case, before, NOW + timedelta(seconds=299))['call'])
+            retry = self.runtime._buffer_admission_cache(
+                case, before, NOW + timedelta(seconds=300))
+            self.assertTrue(retry['call'])
+            self.runtime._buffer_admission_record(
+                retry, {'accepted': False, 'reason': 'buffer_admission_wait'},
+                case, 'initial_schedule', NOW + timedelta(seconds=300))
+            self.assertFalse(self.runtime._buffer_admission_cache(
+                case, before, NOW + timedelta(hours=1))['call'])
+            main_ready.write_bytes(b'new-main-ready-epoch')
+            self.assertTrue(self.runtime._buffer_admission_cache(
+                case, before, NOW + timedelta(hours=1))['call'])
+
+    def test_admission_enabled_does_not_register_unrelated_reconciliation(self):
+        from unittest.mock import patch
+        job, _period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        marker_path = (self.runtime.root / 'buffer-publications' /
+                       (job['social']['revision'] + '.json'))
+        marker = json.loads(marker_path.read_text())
+        marker['phase'] = 'unknown'
+        atomic(marker_path, marker)
+        with patch('buffer_admission_client.BufferAdmissionClient.enabled',
+                   return_value=True), \
+             patch('buffer_dispatcher_source_rebind.source_rebind_enabled',
+                   return_value=True):
+            plan = DeterministicDispatcher(self.runtime).plan(NOW)
+        self.assertFalse(any(action.get('kind') == 'register_buffer_admission'
+                             and action.get('jobId') == job['id']
+                             for action in plan['actions']))
+        self.assertIn({'jobId': job['id'],
+                       'reason': 'buffer_publication_requires_reconciliation'},
+                      plan['blocked'])
+
+    def test_admission_ipc_interruption_persists_unknown_before_next_tick(self):
+        from unittest.mock import Mock, patch
+        import buffer_preflight_reconciliation as recovery
+        job, _period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        case, before, main_ready, status_path, _status = self._admission_metadata_fixture(job)
+        client = Mock()
+        client.enabled.return_value = True
+        client.upsert.side_effect = KeyboardInterrupt('fixture interruption')
+        self.runtime.buffer_admission_client = client
+        settings = self.config['buffer']
+        with patch('runtime.BUFFER_ADMISSION_MAIN_READY', main_ready), \
+             patch.object(recovery, 'STATUS_PATH', status_path), \
+             patch.dict('buffer_preflight_reconciliation.TARGETS', {
+                 job['id']: job['social']['revision']}), \
+             patch('buffer_dispatcher_source_rebind.source_rebind_enabled',
+                   return_value=True), \
+             patch('buffer_preflight_reconciliation.admission_eligibility',
+                   return_value={'eligible': True}), \
+             patch.object(self.runtime.ledger, 'inspect_buffer_requests',
+                          return_value={'limit': self.runtime.ledger.BUFFER_REQUEST_LIMIT,
+                                        'remaining': 60, 'retryAfterUntil': None,
+                                        'reservations': {}}):
+            with self.assertRaises(KeyboardInterrupt):
+                self.runtime._buffer_admission_registration(
+                    job, before, NOW, settings)
+            client.upsert.side_effect = AssertionError('unknown cannot be resent')
+            held = self.runtime._buffer_admission_registration(
+                job, before, NOW + timedelta(minutes=5), settings)
+        self.assertEqual('buffer_admission_unknown_hold', held['reason'])
+        self.assertEqual(1, client.upsert.call_count)
 
     def test_reconciled_dedup_keeps_normal_remaining_seventeen_reservation(self):
         from unittest.mock import Mock, patch

@@ -277,6 +277,20 @@ class BufferAdmissionClientTests(unittest.TestCase):
             self.assertIn(response["status"], result["reason"])
             self.assertEqual(response["status"] == "wait", result["wait"])
 
+    def test_wire_wait_codes_use_single_wait_prefix(self):
+        for code in ("another_case", "root_turn", "beyond_horizon"):
+            response = {"status": "wait", "code": code,
+                        "observedAt": "2026-11-29T01:02:03.500Z",
+                        "expiresAt": None}
+            with self.subTest(code=code), patch(
+                    "buffer_admission_client.subprocess.run",
+                    return_value=subprocess.CompletedProcess(
+                        [], 0, json.dumps(response), "")):
+                result = self.client().upsert(
+                    CASE, "initial_schedule", 8, NOW)
+            self.assertEqual("buffer_admission_wait_" + code, result["reason"])
+            self.assertTrue(result["wait"])
+
     def test_clear_is_best_effort_and_records_only_sanitized_failure(self):
         client = self.client()
         with patch("buffer_admission_client.subprocess.run",

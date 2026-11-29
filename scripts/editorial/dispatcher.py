@@ -348,8 +348,20 @@ class DeterministicDispatcher:
                             reconciled = isinstance(state, dict) and type(state.get('ready')) is bool
                         except (KeyError, OSError, TypeError, ValueError):
                             pass
+                    admission_enabled = False
+                    if reconciled and state['ready'] is False:
+                        try:
+                            from buffer_admission_client import BufferAdmissionClient
+                            from buffer_dispatcher_source_rebind import source_rebind_enabled
+                            admission_enabled = (BufferAdmissionClient.enabled() is True
+                                                 and source_rebind_enabled())
+                        except (OSError, RuntimeError, TypeError, ValueError):
+                            pass
                     if reconciled and state['ready'] is True:
                         base['actions'].append({'kind': 'publish_buffer_social', 'jobId': job['id']})
+                    elif reconciled and admission_enabled:
+                        base['actions'].append({'kind': 'register_buffer_admission',
+                                                'jobId': job['id']})
                     elif reconciled:
                         base.setdefault('waiting', []).append({
                             'jobId': job['id'],
@@ -404,8 +416,10 @@ class DeterministicDispatcher:
         social_actions = prioritize_buffer_social_generation(
             social_actions, jobs, self.runtime.config)
         base['actions'] = [action for action in base['actions'] if action['kind'] != 'make_social']
-        # Complete an already actionable side effect before starting a model stage.
-        if base['actions']:
+        # Admission hints are local metadata, not a publication side effect, and
+        # must not starve an otherwise due production stage.
+        metadata_kinds = {'register_buffer_admission'}
+        if any(action['kind'] not in metadata_kinds for action in base['actions']):
             return base
 
         candidates = [job for job in ready if job['stage'] == 'candidate']
@@ -445,7 +459,7 @@ class DeterministicDispatcher:
             if (not regular_incomplete and self.runtime.config.get('generationEnabled') is True
                     and len(pending) < 3 and self.runtime.supplemental_due(now)):
                 base['actions'].append({'kind':'produce_supplemental','jobId':None})
-            base['actions'] = base['actions'] or social_actions
+            base['actions'].extend(social_actions)
             return base
         if (self.runtime.config.get('generationEnabled') is True
                 and self.runtime.ledger.production_schedule.is_due(now)):
@@ -459,5 +473,5 @@ class DeterministicDispatcher:
         if (self.runtime.config.get('generationEnabled') is True and len(pending) < 3
                 and self.runtime.supplemental_due(now)):
             base['actions'].append({'kind': 'produce_supplemental', 'jobId': None})
-        base['actions'] = base['actions'] or social_actions
+        base['actions'].extend(social_actions)
         return base

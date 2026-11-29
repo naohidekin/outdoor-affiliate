@@ -855,7 +855,7 @@ def apply_release_successor_v4(runtime, manifest, owner_grant):
         return manifest
 
 
-def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
+def _readiness_authorization_v4(runtime, job, old_raw, old, v2_raw, v2):
     proof_raw, _proof = _coordination_proof(runtime)
     configured = _release_configuration()
     _require(configured is not None, "root_release_review")
@@ -899,6 +899,16 @@ def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
     }
     _require(successor == expected, "authorization")
     return successor
+
+
+def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
+    from buffer_dispatcher_source_rebind import (
+        readiness_authorization as rebind_authorization,
+        source_rebind_enabled,
+    )
+    if source_rebind_enabled():
+        return rebind_authorization(runtime, job, old_raw, old, v2_raw, v2)
+    return _readiness_authorization_v4(runtime, job, old_raw, old, v2_raw, v2)
 
 
 def claim_authorization(runtime, job):

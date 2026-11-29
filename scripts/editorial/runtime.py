@@ -40,6 +40,11 @@ from topic_selection import (bind_nonproduct_theme, collect_primary_sources, edi
                              select_proposals, NonproductSourceHold, ResearchProposalsRejected, TOPIC_TYPES)
 
 JST = timezone(timedelta(hours=9))
+BUFFER_ADMISSION_MAIN_READY = Path(
+    '/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/'
+    '.private/camp-fair-admission-v1/main-ready.json')
+BUFFER_ADMISSION_RECHECK_SECONDS = 300
+BUFFER_ADMISSION_RENEW_SECONDS = 120
 
 
 def stamp():
@@ -2633,6 +2638,16 @@ class Runtime:
                 elif job['stage'] == 'social_approved':
                     mode = job['social']['proposal'].get('deliveryMode', 'manual')
                     action = 'publish_buffer_social' if mode == 'buffer_x' else 'publish_social'
+                    admission_only = ('register_buffer_admission', job['id'], None) in actions
+                    if admission_only:
+                        if mode != 'buffer_x' or self.config.get('bufferPostingEnabled') is not True:
+                            continue
+                        admission_result = self.publish_buffer_social(
+                            job, now=now, admission_only=True)
+                        if (isinstance(admission_result, dict)
+                                and admission_result.get('status') == 'waiting_dependency'):
+                            results.append({'id': job['id'], **admission_result})
+                        continue
                     if dispatch is not None and (action, job['id'], None) not in actions:
                         continue
                     if mode == 'buffer_x':
@@ -3186,8 +3201,10 @@ class Runtime:
         self.notify_social_posted(posted)
         return posted
 
-    def publish_buffer_social(self, job, *, now=None):
+    def publish_buffer_social(self, job, *, now=None, admission_only=False):
         """Schedule or verify one exact approved Buffer proposal; direct X stays disabled."""
+        if type(admission_only) is not bool:
+            raise ValueError('buffer_admission_mode_invalid')
         self._require_running()
         self.ledger.assert_not_owner_held(job['id'])
         now = (self.clock() if (self.config.get('buffer') or {}).get('dailyRootLimit') == 3
@@ -3227,6 +3244,13 @@ class Runtime:
             initial_continuation=initial_continuation)
         if isinstance(admission, dict) and admission.get('wait') is True:
             return {'status': 'waiting_dependency', 'reason': admission['reason']}
+        if admission_only:
+            if isinstance(admission, dict) and admission.get('accepted') is True:
+                return {'status': 'admission_registered'}
+            return {'status': 'waiting_dependency',
+                    'reason': ((admission or {}).get('reason')
+                               if isinstance(admission, dict)
+                               else 'buffer_admission_wait')}
         refresh = self._buffer_owner_status_refresh()
         if refresh.get('ready') is not True:
             return {'status': 'waiting_dependency', 'reason': refresh['reason']}
@@ -3451,14 +3475,225 @@ class Runtime:
             return None
         case = {'jobId': current['id'], 'revision': social['revision'],
                 'approvalRequestId': approval.get('request_id')}
+        cache = None
+        try:
+            from buffer_dispatcher_source_rebind import source_rebind_enabled
+            from buffer_preflight_reconciliation import TARGETS
+            legacy_rebind = (TARGETS.get(current.get('id')) == social.get('revision')
+                             and before.get('markerExists') is True
+                             and before.get('phase') == 'dedup'
+                             and before.get('pending') is None
+                             and before.get('requestCount') == 1)
+            if source_rebind_enabled() and legacy_rebind:
+                cache = self._buffer_admission_cache(case, before, now)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return {'accepted': False, 'armed': True, 'wait': True,
+                    'reason': 'buffer_admission_binding_wait'}
+        if isinstance(cache, dict) and cache.get('call') is False:
+            return {**cache['result'], 'armed': True, 'case': case,
+                    'purpose': purpose, 'graphqlCalls': calls}
+        if isinstance(cache, dict):
+            try:
+                self._buffer_admission_record(
+                    cache, {'accepted': False, 'reason': 'buffer_admission_in_flight'},
+                    case, purpose, now)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return {'accepted': False, 'armed': True, 'wait': True,
+                        'reason': 'buffer_admission_metadata_wait'}
         try:
             result = client.upsert(case, purpose, calls, now)
         except (OSError, RuntimeError, TypeError, ValueError):
             result = {'accepted': False, 'reason': 'buffer_admission_wait'}
         if result is None:
             return None
+        if isinstance(cache, dict):
+            try:
+                result = self._buffer_admission_record(
+                    cache, result, case, purpose, now)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return {'accepted': False, 'armed': True, 'wait': True,
+                        'reason': 'buffer_admission_metadata_wait'}
         return {**result, 'armed': True, 'case': case,
                 'purpose': purpose, 'graphqlCalls': calls}
+
+    def _buffer_admission_cache(self, case, before, now):
+        """Return a same-binding admission decision without granting publication."""
+        from buffer_admission_client import case_sha256
+        import buffer_preflight_reconciliation as recovery
+        from buffer_dispatcher_source_rebind import REBIND_NAME
+        case_sha = case_sha256(case)
+        main_ready = recovery._bytes(BUFFER_ADMISSION_MAIN_READY)
+        authorization = recovery._bytes(
+            self.root / 'buffer-preflight-reconciliation' / REBIND_NAME)
+        marker = recovery._bytes(
+            self.root / 'buffer-publications' / (case['revision'] + '.json'))
+        _, status = recovery._read(recovery.STATUS_PATH)
+        governor = status.get('bufferGovernor') if isinstance(status, dict) else None
+        auth = governor.get('auth') if isinstance(governor, dict) else None
+        priority = status.get('campBufferPriority') if isinstance(status, dict) else None
+        if not all(isinstance(value, dict) for value in (governor, auth, priority)):
+            raise ValueError('buffer_admission_binding_wait')
+        windows = governor.get('windows')
+        oauth_windows = governor.get('oauthWindows')
+        if (type(governor.get('available')) is not int
+                or type(governor.get('held')) is not int
+                or not isinstance(windows, list) or not isinstance(oauth_windows, list)
+                or any(not isinstance(item, dict)
+                       or any(type(item.get(key)) is not int
+                              for key in ('seconds', 'limit', 'used'))
+                       for item in windows + oauth_windows)
+                or not isinstance(auth.get('grantId'), str) or not auth['grantId']
+                or not isinstance(auth.get('expiresAt'), str)
+                or type(auth.get('refreshRequired')) is not bool
+                or not isinstance(priority.get('state'), str)):
+            raise ValueError('buffer_admission_binding_wait')
+        semantic = {
+            'connected': status.get('connected'),
+            'schedulingEnabled': status.get('schedulingEnabled'),
+            'governor': {key: copy.deepcopy(governor.get(key)) for key in (
+                'state', 'canSpend', 'used', 'available', 'held') if key in governor},
+            'windows': [{key: copy.deepcopy(item.get(key)) for key in (
+                'seconds', 'limit', 'used')} for item in windows],
+            'oauthWindows': [{key: copy.deepcopy(item.get(key)) for key in (
+                'seconds', 'limit', 'used')} for item in oauth_windows],
+            'auth': {key: copy.deepcopy(auth.get(key)) for key in (
+                'state', 'grantId', 'expiresAt', 'refreshRequired')
+                if key in auth},
+            'priority': {key: copy.deepcopy(priority.get(key)) for key in (
+                'schemaVersion', 'predicateId', 'predicateSha256',
+                'ownerReleaseSha256', 'state') if key in priority},
+        }
+        binding = {
+            'caseSha256': case_sha,
+            'mainReadySha256': hashlib.sha256(main_ready).hexdigest(),
+            'sourceEpochSha256': hashlib.sha256(authorization).hexdigest(),
+            'markerSha256': hashlib.sha256(marker).hexdigest(),
+            'rootSemantic': semantic,
+        }
+        binding_sha = fingerprint(binding)
+        folder = self.root / 'buffer-admission-metadata' / case_sha
+        pointer = folder / 'current.json'
+        result = {'call': True, 'caseSha256': case_sha,
+                  'bindingSha256': binding_sha, 'folder': folder}
+        if not pointer.exists():
+            return result
+        raw, current = recovery._read(pointer)
+        fields = {'schemaVersion', 'kind', 'caseSha256', 'bindingSha256',
+                  'attemptedAt', 'outcome', 'expiresAt', 'nextEligibleAt',
+                  'receiptPath', 'receiptSha256'}
+        if (set(current) != fields or current.get('schemaVersion') != 1
+                or type(current.get('schemaVersion')) is not int
+                or current.get('kind') != 'buffer_admission_metadata_current_v1'
+                or current.get('caseSha256') != case_sha
+                or not isinstance(current.get('bindingSha256'), str)
+                or not isinstance(current.get('receiptPath'), str)
+                or not isinstance(current.get('receiptSha256'), str)):
+            raise ValueError('buffer_admission_metadata_invalid')
+        receipt_path = Path(current['receiptPath'])
+        if receipt_path.parent != folder:
+            raise ValueError('buffer_admission_metadata_invalid')
+        receipt_raw = recovery._bytes(receipt_path)
+        if hashlib.sha256(receipt_raw).hexdigest() != current['receiptSha256']:
+            raise ValueError('buffer_admission_metadata_invalid')
+        _, receipt = recovery._read(receipt_path)
+        if any(receipt.get(key) != current.get(key) for key in (
+                'caseSha256', 'bindingSha256', 'attemptedAt', 'outcome',
+                'expiresAt', 'nextEligibleAt')):
+            raise ValueError('buffer_admission_metadata_invalid')
+        if current['bindingSha256'] != binding_sha:
+            return result
+        outcome = current.get('outcome')
+        if outcome in ('active_ok', 'active_collecting'):
+            try:
+                expires = timestamp(current['expiresAt'])
+                attempted = timestamp(current['attemptedAt'])
+            except (TypeError, ValueError):
+                raise ValueError('buffer_admission_metadata_invalid') from None
+            if (now == attempted
+                    or now < expires - timedelta(seconds=BUFFER_ADMISSION_RENEW_SECONDS)):
+                cached = {'accepted': True, 'expiresAt': current['expiresAt']}
+                if outcome == 'active_collecting':
+                    cached.update(wait=True,
+                                  reason='buffer_admission_collecting_wait')
+                return {**result, 'call': False, 'result': cached}
+        elif outcome == 'known_wait':
+            try:
+                eligible = timestamp(current['nextEligibleAt'])
+            except (TypeError, ValueError):
+                raise ValueError('buffer_admission_metadata_invalid') from None
+            if now < eligible:
+                return {**result, 'call': False, 'result': {
+                    'accepted': False, 'wait': True,
+                    'reason': 'buffer_admission_wait'}}
+        elif outcome == 'unknown':
+            return {**result, 'call': False, 'result': {
+                'accepted': False, 'wait': True,
+                'reason': 'buffer_admission_unknown_hold'}}
+        else:
+            raise ValueError('buffer_admission_metadata_invalid')
+        return result
+
+    def _buffer_admission_record(self, cache, result, case, purpose, now):
+        from buffer_preflight_reconciliation import _write_once
+        attempted = now.isoformat()
+        expires = result.get('expiresAt') if isinstance(result, dict) else None
+        reason_text = result.get('reason') if isinstance(result, dict) else None
+        known_waits = {
+            'buffer_admission_wait_another_case',
+            'buffer_admission_wait_root_turn',
+            'buffer_admission_wait_beyond_horizon',
+        }
+        if isinstance(result, dict) and result.get('accepted') is True:
+            try:
+                valid_expiry = timestamp(expires) > now
+            except (TypeError, ValueError):
+                valid_expiry = False
+            outcome = ('active_collecting' if result.get('wait') is True
+                       else 'active_ok') if valid_expiry else 'unknown'
+        elif (isinstance(result, dict) and result.get('wait') is True
+              and reason_text in known_waits):
+            outcome = 'known_wait'
+        else:
+            outcome = 'unknown'
+        next_eligible = ((now + timedelta(seconds=BUFFER_ADMISSION_RECHECK_SECONDS)).isoformat()
+                         if outcome == 'known_wait' else None)
+        receipt = {
+            'schemaVersion': 1,
+            'kind': 'buffer_admission_metadata_attempt_v1',
+            'caseSha256': cache['caseSha256'],
+            'bindingSha256': cache['bindingSha256'],
+            'attemptedAt': attempted,
+            'outcome': outcome,
+            'expiresAt': expires if outcome.startswith('active_') else None,
+            'nextEligibleAt': next_eligible,
+            'purpose': purpose,
+        }
+        receipt_raw = canonical(receipt).encode()
+        receipt_sha = hashlib.sha256(receipt_raw).hexdigest()
+        receipt_path = cache['folder'] / ('attempt-' + receipt_sha + '.json')
+        if receipt_path.exists() or receipt_path.is_symlink():
+            from buffer_preflight_reconciliation import _bytes
+            if _bytes(receipt_path) != receipt_raw:
+                raise ValueError('buffer_admission_metadata_invalid')
+        else:
+            _write_once(receipt_path, receipt_raw)
+        pointer = {
+            'schemaVersion': 1,
+            'kind': 'buffer_admission_metadata_current_v1',
+            'caseSha256': cache['caseSha256'],
+            'bindingSha256': cache['bindingSha256'],
+            'attemptedAt': attempted,
+            'outcome': outcome,
+            'expiresAt': receipt['expiresAt'],
+            'nextEligibleAt': next_eligible,
+            'receiptPath': str(receipt_path),
+            'receiptSha256': receipt_sha,
+        }
+        atomic(cache['folder'] / 'current.json', pointer)
+        if outcome == 'unknown':
+            return {'accepted': False, 'wait': True,
+                    'reason': 'buffer_admission_unknown_hold'}
+        return result
 
     @staticmethod
     def _buffer_prepost_deferred_continuation(current, before, now):
