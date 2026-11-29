@@ -155,7 +155,7 @@ class ReleaseFollowupTests(unittest.TestCase):
             path.chmod(0o600)
             source_paths[relative] = str(path)
             source_hashes[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
-        self.runtime.config["buffer"] = {"initialSnapshotEnabled": False}
+        self.runtime.config["buffer"] = {}
         bindings = {
             "admissionConfiguration": {
                 "ENTRYPOINT": None,
@@ -322,7 +322,10 @@ class ReleaseFollowupTests(unittest.TestCase):
         self.runtime.config["buffer"]["initialSnapshotEnabled"] = True
         with self.assertRaisesRegex(ValueError, "main_source_binding"):
             followup.prepare_release_successor_v3(self.runtime, self._grant())
-        self.runtime.config["buffer"]["initialSnapshotEnabled"] = False
+        self.runtime.config["buffer"]["initialSnapshotEnabled"] = None
+        with self.assertRaisesRegex(ValueError, "main_source_binding"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        self.runtime.config["buffer"].pop("initialSnapshotEnabled")
 
         with patch.object(admission, "ENTRYPOINT", Path("/tmp/unreviewed")):
             with self.assertRaisesRegex(ValueError, "main_source_binding"):

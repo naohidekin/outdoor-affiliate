@@ -30,7 +30,7 @@ The v3 owner grant uses follow-up-only `kind` and `scope`; a base reconciliation
 }
 ```
 
-The source map must include the Main runtime, Publisher, owner client, reconciliation, follow-up, admission client, and `package-lock.json`; reviewed extra transitive leaves are allowed only as unique repository-relative paths. Every current byte hash, the local read-only Git HEAD, canonical Runtime config, disabled admission constants, disabled snapshot mode, raw v2 pin, and exact two targets are revalidated.
+The source map must include the Main runtime, Publisher, owner client, reconciliation, follow-up, admission client, and `package-lock.json`; reviewed extra transitive leaves are allowed only as unique repository-relative paths. Every current byte hash, the local read-only Git HEAD, canonical Runtime config, disabled admission constants, disabled snapshot mode, raw v2 pin, and exact two targets are revalidated. A missing `initialSnapshotEnabled` key has the existing effective value `false` and remains distinguishable from an explicit key through `configSha256`; explicit `null` or `true` is rejected.
 
 `prepare_main_source_receipt(runtime)` and `apply_main_source_receipt(runtime, receipt)` are operator-only functions that acquire `runtime.flock`; apply recomputes prepare and writes `buffer-preflight-reconciliation/main-source-receipt-v1.json` once. The receipt has exact fields `schemaVersion`, `kind`, `sourceManifestPath`, `sourceManifestSha256`, `deployCommit`, `configSha256`, and `bindings`. Its raw SHA is not embedded in source. Instead, v3 stores `mainSourceReceiptSha256`; readiness and claim re-read the fixed receipt and revalidate the manifest, files, Git HEAD, config, and bindings before accepting that SHA.
 

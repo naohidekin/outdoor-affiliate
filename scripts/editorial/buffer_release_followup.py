@@ -123,7 +123,7 @@ def _main_source_bindings(runtime):
     }
     settings = runtime.config.get("buffer")
     _require(isinstance(settings, dict)
-             and settings.get("initialSnapshotEnabled") is False
+             and settings.get("initialSnapshotEnabled", False) is False
              and all(value is None for value in admission_configuration.values())
              and len(base.TARGETS) == 2,
              "main_source_binding")
