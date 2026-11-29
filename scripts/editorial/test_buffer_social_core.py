@@ -815,6 +815,50 @@ class BufferSocialCoreTests(unittest.TestCase):
             self.runtime.publish_buffer_social(job, now=NOW)
         publisher.assert_called_once()
 
+    def test_invalid_due_poll_count_armed_waits_but_unarmed_keeps_legacy_path(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        job['stage'] = 'social_scheduled'
+        job['social']['bufferSchedule'] = {
+            'nextCheckAt': (NOW - timedelta(seconds=1)).isoformat(), 'duePolls': 0}
+        self._save(job)
+        marker = (self.runtime.root / 'buffer-publications' /
+                  (job['social']['revision'] + '.json'))
+        waiting = {'ready': False, 'reason': 'buffer_owner_priority_status_wait'}
+        for invalid_polls in (True, 0.5, -1):
+            with self.subTest(polls=invalid_polls):
+                atomic(marker, {'revision': job['social']['revision'], 'phase': 'scheduled',
+                                'pending': None, 'bufferRequests': 2,
+                                'polls': invalid_polls,
+                                'nextCheckAt': job['social']['bufferSchedule']['nextCheckAt'],
+                                'preflightAt': NOW.isoformat(),
+                                'sharedRateLimits': [], 'retryAfter': None})
+                before = marker.read_bytes()
+                publisher = Mock(side_effect=ValueError('legacy_invalid_poll_path'))
+                self.runtime.buffer_publisher.schedule_or_check = publisher
+                with patch.object(self.runtime, '_buffer_scheduled_readiness',
+                                  return_value=waiting) as readiness:
+                    self.assertEqual({'status': 'waiting_dependency',
+                                      'reason': 'buffer_owner_priority_status_wait'},
+                                     self.runtime.publish_buffer_social(job, now=NOW))
+                readiness.assert_called_once_with(NOW, 0)
+                publisher.assert_not_called()
+                self.assertEqual(before, marker.read_bytes())
+                self.assertEqual(
+                    {}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
+                with self.assertRaisesRegex(ValueError, 'legacy_invalid_poll_path'):
+                    self.runtime.publish_buffer_social(job, now=NOW)
+                publisher.assert_called_once()
+
+        current = self.runtime.ledger.get_job(job['id'])
+        before = self.runtime._buffer_request_snapshot(job['social']['revision'])
+        for invalid_max in (True, 1.5, 0, -1):
+            with self.subTest(max_polls=invalid_max):
+                self.assertEqual(
+                    0, self.runtime._buffer_due_readiness_calls(
+                        current, before, NOW, invalid_max))
+
     def test_verified_and_unverified_markers_exclude_due_priority_gate(self):
         from unittest.mock import Mock, patch
         job, period = self._owner_not_sent_fixture()

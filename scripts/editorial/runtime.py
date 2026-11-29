@@ -3396,10 +3396,13 @@ class Runtime:
     @staticmethod
     def _buffer_due_readiness_calls(current, before, now, max_polls):
         if (current.get('stage') != 'social_scheduled' or before.get('markerExists') is not True
-                or before.get('phase') != 'scheduled' or before.get('pending') is not None
-                or type(max_polls) is not int or not 1 <= max_polls <= 10
-                or type(before.get('polls', 0)) is not int
-                or before.get('polls', 0) >= max_polls):
+                or before.get('phase') != 'scheduled' or before.get('pending') is not None):
+            return None
+        polls = before.get('polls', 0)
+        if (type(max_polls) is not int or not 1 <= max_polls <= 10
+                or type(polls) is not int or polls < 0):
+            return 0
+        if polls >= max_polls:
             return None
         schedule = (current.get('social') or {}).get('bufferSchedule') or {}
         try:

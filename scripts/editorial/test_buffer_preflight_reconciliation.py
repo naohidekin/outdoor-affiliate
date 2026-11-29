@@ -143,7 +143,7 @@ class ReconciliationTests(unittest.TestCase):
         observed = NOW.astimezone(timezone.utc).isoformat()
         value = {**self._priority_contract(), "observedAt": observed,
                  "state": state,
-                 "expiresAt": (NOW + timedelta(seconds=120)).astimezone(timezone.utc).isoformat()}
+                 "expiresAt": (NOW + timedelta(seconds=90)).astimezone(timezone.utc).isoformat()}
         value.update(changes)
         return value
 
@@ -439,10 +439,11 @@ class ReconciliationTests(unittest.TestCase):
             self._priority_status(predicateSha256="e" * 64),
             self._priority_status(expiresAt=(NOW - timedelta(seconds=1)).isoformat()),
             self._priority_status(observedAt=(NOW - timedelta(seconds=1)).isoformat()),
-            self._priority_status(expiresAt=(NOW + timedelta(seconds=181)).isoformat()),
+            self._priority_status(
+                expiresAt=(NOW + timedelta(seconds=91)).astimezone(timezone.utc).isoformat()),
             self._priority_status(observedAt=NOW.replace(tzinfo=None).isoformat(),
                                   expiresAt=(NOW.replace(tzinfo=None)
-                                             + timedelta(seconds=120)).isoformat()),
+                                             + timedelta(seconds=90)).isoformat()),
             self._priority_status(schemaVersion=True),
             {**self._priority_status(), "extra": True},
             self._priority_status(state="unknown"),
@@ -484,6 +485,23 @@ class ReconciliationTests(unittest.TestCase):
         invalid_expected = {**contract, "schemaVersion": True}
         self._status(available=9, refresh=False, priority=self._priority_status())
         with patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT", invalid_expected):
+            self.assertEqual(
+                {"ready": False, "reason": "buffer_owner_priority_status_wait"},
+                recovery.initial_readiness(NOW))
+
+    def test_armed_priority_status_accepts_ninety_seconds_but_not_expiry_instant(self):
+        contract = self._priority_contract()
+        with patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT", contract):
+            self._status(available=8, refresh=False, priority=self._priority_status())
+            self.assertEqual({"ready": True}, recovery.initial_readiness(NOW))
+
+            observed = NOW - timedelta(seconds=90)
+            self._status(
+                available=9, refresh=False,
+                updated_at=observed.astimezone(timezone.utc).isoformat(),
+                priority=self._priority_status(
+                    observedAt=observed.astimezone(timezone.utc).isoformat(),
+                    expiresAt=NOW.astimezone(timezone.utc).isoformat()))
             self.assertEqual(
                 {"ready": False, "reason": "buffer_owner_priority_status_wait"},
                 recovery.initial_readiness(NOW))

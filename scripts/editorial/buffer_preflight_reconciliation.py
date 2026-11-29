@@ -202,8 +202,8 @@ def _priority_status_readiness(status, now):
     except (AttributeError, TypeError, ValueError):
         return wait
     if (observed.utcoffset() != timedelta(0) or expires.utcoffset() != timedelta(0)
-            or not timedelta(0) < expires - observed <= timedelta(seconds=180)
-            or not observed <= current <= expires):
+            or not timedelta(0) < expires - observed <= timedelta(seconds=90)
+            or not observed <= current < expires):
         return wait
     if value["state"] == "blocked":
         return {"ready": False, "reason": "buffer_owner_priority_work"}
