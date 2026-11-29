@@ -443,18 +443,14 @@ class RuntimeTests(unittest.TestCase):
         second = self.runtime.produce_supplemental(now=now + timedelta(minutes=5))
         self.assertEqual('source_hold', first['status'])
         self.assertEqual('source_hold', second['status'])
-        self.assertEqual(1, len([text for text in self.slack.notices
-                                if '追加ウェア記事・参照状態' in text]))
-        notice = next(text for text in self.slack.notices if '追加ウェア記事・参照状態' in text)
-        self.assertIn('確認済み事実:',notice)
-        self.assertIn('根本原因は未確定',notice)
-        self.assertIn('追加batch実測',notice)
-        self.assertNotIn('catalog_product_not_verified',notice)
+        self.assertFalse(any('追加ウェア記事・参照状態' in text for text in self.slack.notices))
         marker = json.loads((self.runtime.root / 'supplemental-batches' /
                              'apparel-2026-11-16.json').read_text())
         health = self.runtime._supplemental_health(now + timedelta(minutes=5))
         self.assertEqual(('source_hold', 0, 3),
                          (health['status'], health['ready'], health['held']))
+        self.assertEqual('internal_only', marker['notification']['status'])
+        self.assertIn('追加batch実測', marker['notification']['reportedCostText'])
         self.assertEqual('source_hold', marker['status'])
         self.assertEqual({}, marker['articleIds'])
         instructions = self.runtime._context()['instructions']

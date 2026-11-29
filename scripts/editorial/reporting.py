@@ -317,7 +317,6 @@ class Reporter:
                 unavailable = kind == 'monthly' and not all(report['evidence'].get(k) for k in ('current', 'ga4'))
                 text = editorial_report(jobs, now=now, rolling=kind == 'weekly', kind=kind) + '\n\n' + text
                 text += '\n\n' + seo_status(self.config.get('seoStateRoot'), self.root, kind=kind, now=now)
-            from usage_cost_report import usage_cost_summary
             feedback = read_snapshot(self.root / 'seo-feedback' / 'latest.json')
             summary = feedback.get('summary') if isinstance(feedback, dict) else None
             keys = ('reanalysisObserved', 'measurementWaiting',
@@ -329,8 +328,6 @@ class Reporter:
                          + '件／公開後の実測' + str(summary['postchangePerformanceMeasured'])
                          + '件／照合が必要' + str(summary['requiresReconciliation'])
                          + '件。前後の数値変化は、改稿による因果効果の証明ではありません。')
-            text += '\n\n' + usage_cost_summary(
-                self.root, self.config, kind='monthly' if kind == 'monthly' else 'weekly', now=now)
             if not isinstance(text, str) or not text.strip() or len(text) > 12000:
                 raise ValueError('report_text_invalid')
             receipt = previous_warning if unavailable and previous_warning else self.slack.notice(text)
