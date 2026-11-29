@@ -27,6 +27,11 @@ Bufferの`buffer.transport=owner_oauth_v1`は既存の所有者OAuth・共通通
 `existingImprovementsEnabled`は制作期ごと最大1件の確認済み既存記事を通常改訂へ渡す。
 受領情報は`existing_improvement_attempts/results`、状況はhealthの`existingImprovement`で読む。
 同一状態の再起動でAI・source調査を繰り返さず、holdを勝手に解除しない。未接続の検索意図・SERPを診断済みにしない。
+同じ記事の後続訂正版が正常審査・本人承認・公開確認を終えた場合だけ、
+`prepare_existing_improvement_supersession/apply_existing_improvement_supersession`で旧source holdを履歴保持のまま照合する。
+これは旧記録の失効確認であり、元の資料取得失敗の原因解消や再試行成功ではない。適用はruntime.flock内で行う。
+次企画へ渡す公開後実測は、保存hashだけでなく現台帳・現分析から再計算して一致した最大3件に限る。
+公開前の日を含む期間、当日・未確定期間、旧版・改変された結果は実測済みにしない。
 本文・商品・画像・購入先・上位QAと本人対象版承認を維持し、記事承認をSNS承認へ転用しない。
 
 11/28本人が不足2案の追加調査・制作を指示した11/27期だけは、`research_pool_completion.prepare/owner_grant/execute`を使う。
