@@ -32,12 +32,12 @@ EXPECTED_V2_AUTHORIZATION_SHA256 = (
     "e18f0597782233441b1f753239101cc2a0d1a13ea24f73a0d1eab4b41ff9d041")
 
 # Armed only by a reviewed code change after the replacement owner release freezes.
-REVIEWED_FOLLOWUP_DEPENDENCY_PATHS = None
-REVIEWED_FOLLOWUP_DEPENDENCY_RELEASE = None
-REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH = None
-REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256 = None
-REVIEWED_FOLLOWUP_ENTRYPOINT = None
-REVIEWED_MAIN_SOURCE_MANIFEST_PATH = None
+REVIEWED_FOLLOWUP_DEPENDENCY_PATHS = base.REVIEWED_DEPENDENCY_PATHS
+REVIEWED_FOLLOWUP_DEPENDENCY_RELEASE = base.REVIEWED_DEPENDENCY_RELEASE
+REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH = Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v12-current-followup-20261130-v1/camp-owner-oauth-release-freeze-v3.json')
+REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256 = '40d89ef2a9ce8fe2ad86be28fdf2f583db53521fdc94fb44ac6111f1423e28a1'
+REVIEWED_FOLLOWUP_ENTRYPOINT = base.OWNER_ENTRYPOINT
+REVIEWED_MAIN_SOURCE_MANIFEST_PATH = Path('/Users/yuueikaiakabaneshounikakurinikku/Library/Application Support/CampGearLabCodex/editorial/buffer-preflight-reconciliation/main-source-manifest-v1.json')
 
 MAIN_SOURCE_REQUIRED_PATHS = frozenset({
     "package-lock.json",
