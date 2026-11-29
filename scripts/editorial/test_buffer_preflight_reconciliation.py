@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import buffer_preflight_reconciliation as recovery
+import buffer_release_followup as followup
 from ledger import canonical, fingerprint
 
 
@@ -113,7 +114,14 @@ class ReconciliationTests(unittest.TestCase):
                           patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", None),
                           patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_PATH", None),
                           patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_SHA256", None),
-                          patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT", None)]
+                          patch.object(recovery, "REVIEWED_PRIORITY_STATUS_CONTRACT", None),
+                          patch.object(followup, "REVIEWED_FOLLOWUP_DEPENDENCY_PATHS", None),
+                          patch.object(followup, "REVIEWED_FOLLOWUP_DEPENDENCY_RELEASE", None),
+                          patch.object(followup,
+                                       "REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH", None),
+                          patch.object(followup,
+                                       "REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256", None),
+                          patch.object(followup, "REVIEWED_FOLLOWUP_ENTRYPOINT", None)]
         for item in self.constants:
             item.start()
 

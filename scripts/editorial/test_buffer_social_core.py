@@ -28,6 +28,7 @@ class BufferSocialCoreTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
         import buffer_preflight_reconciliation as recovery
+        import buffer_release_followup as followup
         test_runtime.RuntimeTests.setUp(self)
         self.recovery_constants = [
             patch.object(recovery, 'REVIEWED_DEPENDENCY_PATHS', None),
@@ -35,6 +36,11 @@ class BufferSocialCoreTests(unittest.TestCase):
             patch.object(recovery, 'REVIEWED_OWNER_FREEZE_RECEIPT_PATH', None),
             patch.object(recovery, 'REVIEWED_OWNER_FREEZE_RECEIPT_SHA256', None),
             patch.object(recovery, 'REVIEWED_PRIORITY_STATUS_CONTRACT', None),
+            patch.object(followup, 'REVIEWED_FOLLOWUP_DEPENDENCY_PATHS', None),
+            patch.object(followup, 'REVIEWED_FOLLOWUP_DEPENDENCY_RELEASE', None),
+            patch.object(followup, 'REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH', None),
+            patch.object(followup, 'REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256', None),
+            patch.object(followup, 'REVIEWED_FOLLOWUP_ENTRYPOINT', None),
         ]
         for item in self.recovery_constants:
             item.start()
