@@ -297,6 +297,30 @@ class BufferOwnerOAuthClientTests(unittest.TestCase):
             self.client(context).pending_posts(ORGANIZATION_ID, CHANNEL_ID)
 
     @patch("buffer_owner_oauth_client.subprocess.run")
+    def test_validated_priority_hold_survives_exit_one_but_other_nonzero_stays_unknown(self, run):
+        run.return_value = completed(failure(
+            "preflight", "not_sent", "buffer_priority_work",
+            failure_receipt=None, retry_after=None), returncode=1)
+        client = self.client()
+        with self.assertRaises(BufferOwnerOAuthError) as raised:
+            client.preflight(ORGANIZATION_ID, CHANNEL_ID)
+        self.assertEqual((raised.exception.outcome, raised.exception.code,
+                          raised.exception.receipt),
+                         ("not_sent", "buffer_priority_work", None))
+        self.assertEqual((client.last_outcome, client.last_error_code),
+                         ("not_sent", "buffer_priority_work"))
+        self.assertEqual(run.call_count, 1)
+
+        context = {**CONTEXT, "ordinal": 2}
+        run.return_value = completed(failure(
+            "preflight", "not_sent", "buffer_runtime_unavailable", context,
+            failure_receipt=None, retry_after=None), returncode=1)
+        with self.assertRaises(BufferOwnerOAuthError) as unknown:
+            self.client(context).preflight(ORGANIZATION_ID, CHANNEL_ID)
+        self.assertEqual((unknown.exception.outcome, unknown.exception.code,
+                          unknown.exception.receipt), ("unknown", None, None))
+
+    @patch("buffer_owner_oauth_client.subprocess.run")
     def test_mutation_unknown_receipt_is_retained_and_not_replayed(self, run):
         unknown_receipt = receipt(
             "create_post", calls={"graphql": None, "oauthRefresh": None, "total": None}

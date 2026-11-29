@@ -2624,7 +2624,9 @@ class Runtime:
                         continue
                     if mode == 'buffer_x':
                         if self.config.get('bufferPostingEnabled') is True:
-                            self.publish_buffer_social(job, now=now)
+                            buffer_result = self.publish_buffer_social(job, now=now)
+                            if isinstance(buffer_result, dict) and buffer_result.get('status') == 'waiting_dependency':
+                                results.append({'id': job['id'], **buffer_result})
                         else:
                             results.append({'id': job['id'], 'status': 'waiting_auth',
                                             'reason': 'buffer_posting_disabled'})
@@ -3204,6 +3206,12 @@ class Runtime:
                 or approval.get('user_id') != self.config['slack']['user_id']):
             raise ValueError('current_social_owner_approval_required')
         before = self._buffer_request_snapshot(social['revision'])
+        recovery = None
+        if before.get('phase') == 'dedup':
+            from buffer_preflight_reconciliation import readiness
+            recovery = readiness(self, current, self.clock())
+            if recovery.get('ready') is not True:
+                return {'status': 'waiting_dependency', 'reason': recovery['reason']}
         if before.get('phase') == 'deferred':
             from buffer_publisher import deferred_result
             waiting = deferred_result(before, now)
@@ -3213,7 +3221,7 @@ class Runtime:
             self._buffer_social_publisher()
         schedule = social.get('bufferSchedule') or {}
         if (before.get('pending')
-                or before.get('phase') not in (None, 'deferred', 'scheduled', 'verified')
+                or before.get('phase') not in (None, 'dedup', 'deferred', 'scheduled', 'verified')
                 or current.get('stage') == 'social_scheduled'
                 and before.get('phase') not in ('scheduled', 'verified')
                 or current.get('stage') == 'social_scheduled'
@@ -3228,6 +3236,14 @@ class Runtime:
             raise ValueError('buffer_budget_period_unavailable')
         hold = (self.ledger.reserve_buffer_requests(period, allowance, now=now)
                 if allowance else None)
+        if recovery is not None:
+            try:
+                from buffer_preflight_reconciliation import claim
+                claim(self, current, recovery)
+            except Exception:
+                if hold is not None:
+                    self.ledger.cancel_buffer_request_reservation(hold, now=now)
+                raise
         result = None
         caught = None
         try:

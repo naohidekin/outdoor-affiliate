@@ -183,6 +183,11 @@ approval・request・journalを履歴保存する。実投稿・pending・intent
 停止観測、paid callが0件であることを固定し、一度だけ既存runnerへ渡す。旧markerや予算を初期化しない。
 空き枠数まで訂正2件を優先し、延期案は`prepare_restore/apply_restore`で保存済み審査を再利用する。
 復帰は新たなSlack対象版承認待ちに戻すだけで、本人承認やBuffer予約を付与しない。
+今回承認済み訂正SNS2件の初回preflightだけは`buffer_preflight_reconciliation.prepare/apply`で、
+元marker・承認版・owner側claim/通信の不存在・優先待ち・コードSHA・未使用holdを固定して照合する。
+元markerとunknown履歴を保存し、未使用の確保枠だけを既存APIで解放する。上限や実消費は戻さない。
+既存runnerは先行作業と通信余力をローカルで確認し、条件が整うまでAPIを呼ばず待つ。
+続行は新しい通番で一度だけ。未知の結果・コード差分は止め、テントポールの予約を変更しない。
 
 ## ウェアと本人指定の追加3本
 2026-11-22の冬物深掘りは`winter-depth-2026-11-22`の固定3案。R1/クリマエアの未制作案は同じslugを再利用し、旧公開2件と予算・履歴を保持する。`supplemental-winter-depth-20261122.json`の登録だけで制作・配備・商品照合完了とは扱わない。

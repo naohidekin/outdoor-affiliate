@@ -676,6 +676,54 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.assertEqual([18], list(
             self.runtime.ledger.inspect_buffer_requests(period)['reservations'].values()))
 
+    def test_reconciled_dedup_waits_locally_without_publisher_or_new_reservation(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        publisher = Mock(side_effect=AssertionError('publisher must not run'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        gate_now = NOW + timedelta(minutes=2)
+        self.runtime.clock = Mock(return_value=gate_now)
+        with patch('buffer_preflight_reconciliation.readiness', return_value={
+                'ready': False, 'reason': 'buffer_owner_priority_work'}) as readiness:
+            result = self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_owner_priority_work'}, result)
+        publisher.assert_not_called()
+        self.assertEqual(gate_now, readiness.call_args.args[2])
+        self.assertEqual([18], list(
+            self.runtime.ledger.inspect_buffer_requests(period)['reservations'].values()))
+
+    def test_reconciled_dedup_keeps_normal_remaining_seventeen_reservation(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        budget = self.runtime.ledger.inspect_buffer_requests(period)
+        hold_id, amount = next(iter(budget['reservations'].items()))
+        self.runtime.ledger.cancel_buffer_request_reservation(
+            {'id': hold_id, 'period': period, 'reserved': amount}, now=NOW)
+
+        def observe(_job, now=None):
+            self.assertEqual([17], list(
+                self.runtime.ledger.inspect_buffer_requests(period)['reservations'].values()))
+            raise ValueError('fixture_stop_before_transport')
+
+        self.runtime.buffer_publisher.schedule_or_check = Mock(side_effect=observe)
+        gate_now = NOW + timedelta(minutes=3)
+        self.runtime.clock = Mock(return_value=gate_now)
+        with patch('buffer_preflight_reconciliation.readiness', return_value={
+                'ready': True, 'manifestSha256': 'a' * 64}) as readiness, \
+             patch('buffer_preflight_reconciliation.claim') as claim:
+            with self.assertRaisesRegex(ValueError, 'fixture_stop_before_transport'):
+                self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertEqual(gate_now, readiness.call_args.args[2])
+        claim.assert_called_once()
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
     def test_owner_write_method_never_uses_zero_graphql_exception(self):
         job, period = self._owner_not_sent_fixture(
             method='create_post', calls={'graphql': 0, 'oauthRefresh': 0, 'total': 0})

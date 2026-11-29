@@ -179,6 +179,12 @@ class BufferOwnerOAuthClient:
             value = self._validate_response(response, expected_operation, method, args)
         except BufferOwnerOAuthError as error:
             if completed.returncode != 0:
+                # The fixed owner CLI intentionally exits 1 for every typed
+                # failure. Preserve only the strictly validated owner-priority
+                # pre-network hold; every other nonzero result remains unknown.
+                if (completed.returncode == 1 and error.outcome == "not_sent"
+                        and error.code == "buffer_priority_work"):
+                    raise
                 raise BufferOwnerOAuthError("unknown", receipt=self.last_receipt) from None
             if error.outcome == "not_sent" and isinstance(error.code, str) and error.code.startswith("client_"):
                 raise BufferOwnerOAuthError("unknown") from None
