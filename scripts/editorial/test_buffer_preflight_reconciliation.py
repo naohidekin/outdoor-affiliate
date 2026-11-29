@@ -1,6 +1,7 @@
 """Offline tests for the exact two preflight reconciliations."""
 import copy
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -51,6 +52,7 @@ class Runtime:
     def __init__(self, root, jobs):
         self.root = root
         self.ledger = Ledger(jobs)
+        self.config = {"slack": {"user_id": "owner"}}
 
 
 class ReconciliationTests(unittest.TestCase):
@@ -64,6 +66,12 @@ class ReconciliationTests(unittest.TestCase):
         self.code_paths = (self.owner / "runtime.mjs", self.owner / "transport.mjs")
         for index, path in enumerate(self.code_paths):
             write(path, {"fixture": index})
+        self.v1_entrypoint = self.owner / "execute-camp-buffer-v1.mjs"
+        write(self.v1_entrypoint, {"entrypoint": "v1"})
+        self.shared_governor = self.owner / "shared-buffer-governor.mjs"
+        write(self.shared_governor, {"release": "old"})
+        self.v2_entrypoint = self.owner / "execute-camp-buffer-v2.mjs"
+        write(self.v2_entrypoint, {"entrypoint": "v2"})
         self.governor = self.owner / "governor.sqlite"
         with sqlite3.connect(self.governor) as db:
             db.execute("CREATE TABLE buffer_requests(operation_id TEXT)")
@@ -80,7 +88,8 @@ class ReconciliationTests(unittest.TestCase):
             request_id = "camp-" + str(index + 1) * 24
             self.jobs[job_id] = {"id": job_id, "stage": "social_approved",
                 "social": {"revision": revision, "proposal": proposal,
-                           "approval": {"action": "approved", "request_id": request_id}}}
+                           "approval": {"action": "approved", "revision": revision,
+                                        "user_id": "owner", "request_id": request_id}}}
             write(self.root / "buffer-publications" / (revision + ".json"), {
                 "jobId": job_id, "revision": revision, "proposalFingerprint": revision,
                 "approvalRequestId": request_id, "phase": "dedup", "bufferRequests": 1,
@@ -96,6 +105,9 @@ class ReconciliationTests(unittest.TestCase):
         self.constants = [patch.object(recovery, "GOVERNOR_DB", self.governor),
                           patch.object(recovery, "CLAIM_ROOT", self.claims),
                           patch.object(recovery, "STATUS_PATH", self.status),
+                          patch.object(recovery, "OWNER_ROOT", self.owner),
+                          patch.object(recovery, "OWNER_ENTRYPOINT", self.v2_entrypoint),
+                          patch.object(recovery, "V1_ENTRYPOINT", self.v1_entrypoint),
                           patch.object(recovery, "CODE_PATHS", self.code_paths)]
         for item in self.constants:
             item.start()
@@ -114,6 +126,34 @@ class ReconciliationTests(unittest.TestCase):
             "updatedAt": NOW.astimezone(timezone.utc).isoformat(),
             "bufferGovernor": {"state": "active", "canSpend": True, "available": available,
                                "auth": {"state": "ready", "refreshRequired": refresh}}})
+
+    def _apply_v1(self):
+        manifest = recovery.prepare(self.runtime, self.grant, NOW)
+        recovery.apply(self.runtime, manifest, self.grant, NOW)
+        return manifest
+
+    def _successor_grant(self):
+        return {"schemaVersion": 1, "kind": recovery.KIND, "scope": recovery.SCOPE,
+                "instructionReference": recovery.SUCCESSOR_OWNER_INSTRUCTION,
+                "instructionSha256": "b" * 64}
+
+    def _reviewed_release(self):
+        paths = {"v1/runtime.mjs": self.code_paths[0],
+                 "v1/transport.mjs": self.code_paths[1],
+                 "v1/execute-camp-buffer.mjs": self.v1_entrypoint,
+                 "v2/execute-camp-buffer.mjs": self.v2_entrypoint,
+                 "v2/shared-buffer-governor.mjs": self.shared_governor}
+        old = {name: hashlib.sha256(paths[name].read_bytes()).hexdigest()
+               for name in ("v1/runtime.mjs", "v1/transport.mjs",
+                            "v1/execute-camp-buffer.mjs")}
+        self.shared_governor.write_text('{"release":"new"}')
+        new = {name: hashlib.sha256(paths[name].read_bytes()).hexdigest()
+               for name in ("v2/execute-camp-buffer.mjs", "v2/shared-buffer-governor.mjs")}
+        release = {"schemaVersion": 1, "reviewId": "owner-auth-counting-v2",
+                   "entrypoint": "v2/execute-camp-buffer.mjs",
+                   "operationNamespace": "camp-buffer:v1", "claimRoot": str(self.claims),
+                   "previousSha256": old, "currentSha256": new}
+        return paths, release
 
     def test_prepare_apply_archives_bytes_and_cancels_only_exact_holds(self):
         manifest = recovery.prepare(self.runtime, self.grant, NOW)
@@ -165,6 +205,103 @@ class ReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "owner_code_changed"):
             recovery.readiness(self.runtime, self.jobs[next(iter(recovery.TARGETS))], NOW)
         self.assertFalse(any((self.root / "buffer-preflight-reconciliation").glob("*-resume-claim.json")))
+
+    def test_reviewed_underlying_change_requires_successor_even_when_wrappers_match(self):
+        self._apply_v1()
+        paths, release = self._reviewed_release()
+        job = self.jobs[next(iter(recovery.TARGETS))]
+        with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+            with self.assertRaisesRegex(ValueError, "owner_successor_missing"):
+                recovery.readiness(self.runtime, job, NOW)
+        self.assertFalse(any((self.root / "buffer-preflight-reconciliation").glob("*-resume-claim.json")))
+
+    def test_successor_is_immutable_and_changes_no_job_marker_hold_or_approval(self):
+        old = self._apply_v1()
+        paths, release = self._reviewed_release()
+        grant = self._successor_grant()
+        jobs_before = copy.deepcopy(self.runtime.ledger.jobs)
+        markers_before = {job_id: (self.root / "buffer-publications" /
+                          (bound["revision"] + ".json")).read_bytes()
+                          for job_id, bound in old["markers"].items()}
+        cancelled_before = copy.deepcopy(self.runtime.ledger.cancelled)
+        with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+            successor = recovery.prepare_successor(self.runtime, grant)
+            recovery.apply_successor(self.runtime, successor, grant)
+            with self.assertRaisesRegex(ValueError, "already_applied"):
+                recovery.apply_successor(self.runtime, successor, grant)
+        self.assertEqual(jobs_before, self.runtime.ledger.jobs)
+        self.assertEqual(cancelled_before, self.runtime.ledger.cancelled)
+        for job_id, raw in markers_before.items():
+            revision = old["markers"][job_id]["revision"]
+            self.assertEqual(raw, (self.root / "buffer-publications" /
+                                   (revision + ".json")).read_bytes())
+
+    def test_successor_rejects_archive_resume_claim_and_owner_operation_drift(self):
+        old = self._apply_v1()
+        paths, release = self._reviewed_release()
+        grant = self._successor_grant()
+        first = next(iter(recovery.TARGETS))
+        folder = self.root / "buffer-preflight-reconciliation"
+        with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+            claim = folder / (first + "-resume-claim.json")
+            write(claim, {"unexpected": True})
+            with self.assertRaisesRegex(ValueError, "successor_resume_claim_exists"):
+                recovery.prepare_successor(self.runtime, grant)
+            claim.unlink()
+            archive = folder / (first + "-original-marker.json")
+            original = archive.read_bytes()
+            archive.write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError, "successor_marker_archive"):
+                recovery.prepare_successor(self.runtime, grant)
+            archive.write_bytes(original)
+            operation = old["ownerEvidence"]["operations"][0]
+            with sqlite3.connect(self.governor) as db:
+                db.execute("INSERT INTO buffer_requests VALUES (?)", (operation,))
+            with self.assertRaisesRegex(ValueError, "owner_operation_exists"):
+                recovery.prepare_successor(self.runtime, grant)
+
+    def test_successor_readiness_binds_current_underlying_dependency_hash(self):
+        self._apply_v1()
+        paths, release = self._reviewed_release()
+        grant = self._successor_grant()
+        job = self.jobs[next(iter(recovery.TARGETS))]
+        with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+            successor = recovery.prepare_successor(self.runtime, grant)
+            recovery.apply_successor(self.runtime, successor, grant)
+            self.assertEqual("buffer_owner_priority_work",
+                             recovery.readiness(self.runtime, job, NOW)["reason"])
+            with sqlite3.connect(self.governor) as db:
+                db.execute("DELETE FROM buffer_work_outbox")
+            self._status(available=8, refresh=False)
+            ready = recovery.readiness(self.runtime, job, NOW)
+            self.assertTrue(ready["ready"])
+            self.assertEqual(fingerprint(successor), ready["manifestSha256"])
+            self.shared_governor.write_text('{"release":"drift"}')
+            with self.assertRaisesRegex(ValueError, "owner_dependency_changed"):
+                recovery.readiness(self.runtime, job, NOW)
+
+    def test_successor_requires_exact_owner_instruction_approval_and_selected_entrypoint(self):
+        self._apply_v1()
+        paths, release = self._reviewed_release()
+        grant = self._successor_grant()
+        bad_grant = copy.deepcopy(grant)
+        bad_grant["instructionReference"] = "codex-thread:other"
+        with patch.object(recovery, "REVIEWED_DEPENDENCY_PATHS", paths), \
+             patch.object(recovery, "REVIEWED_DEPENDENCY_RELEASE", release):
+            with self.assertRaisesRegex(ValueError, "successor_owner_grant"):
+                recovery.prepare_successor(self.runtime, bad_grant)
+            first = next(iter(recovery.TARGETS))
+            self.runtime.ledger.jobs[first]["social"]["approval"]["user_id"] = "other"
+            with self.assertRaisesRegex(ValueError, "successor_job_state"):
+                recovery.prepare_successor(self.runtime, grant)
+            self.runtime.ledger.jobs[first]["social"]["approval"]["user_id"] = "owner"
+            with patch.object(recovery, "OWNER_ENTRYPOINT", self.code_paths[0]):
+                with self.assertRaisesRegex(ValueError, "owner_entrypoint_not_selected"):
+                    recovery.prepare_successor(self.runtime, grant)
 
 
 if __name__ == "__main__":

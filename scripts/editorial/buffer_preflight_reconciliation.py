@@ -7,7 +7,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from buffer_owner_oauth_client import OWNER_HOME
+from buffer_owner_oauth_client import ENTRYPOINT, OWNER_HOME
 from ledger import canonical, fingerprint
 
 
@@ -26,6 +26,20 @@ CLAIM_ROOT = OWNER_ROOT / ".private/camp-oauth-transport-v1"
 STATUS_PATH = OWNER_ROOT / "approval-bridge-test-v1/.local/production-status.json"
 CODE_PATHS = (OWNER_ROOT / ".local/camp-oauth-transport-v1/runtime.mjs",
               OWNER_ROOT / ".local/camp-oauth-transport-v1/transport.mjs")
+V1_ENTRYPOINT = OWNER_ROOT / ".local/camp-oauth-transport-v1/execute-camp-buffer.mjs"
+SUCCESSOR_KIND = "known_owner_priority_preflight_reconciliation_successor_v2"
+SUCCESSOR_SCOPE = "exact_two_revision_owner_transport_release_v2"
+SUCCESSOR_OWNER_INSTRUCTION = (
+    "codex-thread:01a19beb-c298-7b23-926f-bbae16a35acd/"
+    "user-message:01a22659-8eae-7d91-b520-a8787ada9857")
+SUCCESSOR_NAME = "authorization-successor-v2.json"
+OWNER_ENTRYPOINT = Path(ENTRYPOINT)
+
+# Filled only by a reviewed code change after the owner v2 release freezes.
+# Callers cannot provide paths or hashes at runtime. Keeping both unset retains
+# the original v1 readiness behavior; setting either without the other blocks.
+REVIEWED_DEPENDENCY_PATHS = None
+REVIEWED_DEPENDENCY_RELEASE = None
 
 
 def _require(value, reason):
@@ -46,6 +60,52 @@ def _read(path):
 
 def _code_hashes():
     return {path.name: hashlib.sha256(_bytes(path)).hexdigest() for path in CODE_PATHS}
+
+
+def _release_configuration():
+    if REVIEWED_DEPENDENCY_PATHS is None and REVIEWED_DEPENDENCY_RELEASE is None:
+        return None
+    _require(isinstance(REVIEWED_DEPENDENCY_PATHS, dict)
+             and isinstance(REVIEWED_DEPENDENCY_RELEASE, dict), "owner_release_review")
+    paths, release = REVIEWED_DEPENDENCY_PATHS, REVIEWED_DEPENDENCY_RELEASE
+    _require(len(paths) >= 4 and all(isinstance(name, str)
+             and re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", name)
+             and isinstance(path, Path) and path.is_absolute()
+             for name, path in paths.items()), "owner_release_review")
+    try:
+        root = OWNER_ROOT.resolve(strict=False)
+        resolved = {name: path.resolve(strict=False) for name, path in paths.items()}
+        _require(len(set(resolved.values())) == len(paths)
+                 and all(path.is_relative_to(root) for path in resolved.values()),
+                 "owner_release_paths")
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("buffer_preflight_reconciliation_owner_release_paths") from None
+    fields = {"schemaVersion", "reviewId", "entrypoint", "operationNamespace", "claimRoot",
+              "previousSha256", "currentSha256"}
+    previous, current = release.get("previousSha256"), release.get("currentSha256")
+    _require(set(release) == fields and release.get("schemaVersion") == 1
+             and isinstance(release.get("reviewId"), str)
+             and re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", release["reviewId"])
+             and isinstance(release.get("entrypoint"), str)
+             and release.get("operationNamespace") == "camp-buffer:v1"
+             and release.get("claimRoot") == str(CLAIM_ROOT)
+             and isinstance(previous, dict) and isinstance(current, dict)
+             and previous and current and set(previous) | set(current) == set(paths)
+             and set(previous) & set(current) == set()
+             and release["entrypoint"] in current
+             and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                     for value in [*previous.values(), *current.values()]),
+             "owner_release_review")
+    _require(OWNER_ENTRYPOINT.resolve(strict=False) == resolved[release["entrypoint"]],
+             "owner_entrypoint_not_selected")
+    return paths, json.loads(canonical(release))
+
+
+def _release_hashes(paths, release):
+    expected = {**release["previousSha256"], **release["currentSha256"]}
+    actual = {name: hashlib.sha256(_bytes(paths[name])).hexdigest() for name in expected}
+    _require(actual == expected, "owner_dependency_changed")
+    return actual
 
 
 def _operation(job_id, revision, request_id):
@@ -83,6 +143,147 @@ def _grant(value):
              and isinstance(value.get("instructionSha256"), str)
              and re.fullmatch(r"[a-f0-9]{64}", value["instructionSha256"]), "owner_grant")
     return json.loads(canonical(value))
+
+
+def _successor_grant(value):
+    grant = _grant(value)
+    _require(grant["instructionReference"] == SUCCESSOR_OWNER_INSTRUCTION,
+             "successor_owner_grant")
+    return grant
+
+
+def _authorization(runtime):
+    path = runtime.root / "buffer-preflight-reconciliation/authorization.json"
+    raw, manifest = _read(path)
+    _require(manifest.get("schemaVersion") == 1 and manifest.get("kind") == KIND
+             and manifest.get("scope") == SCOPE
+             and set(manifest.get("markers") or {}) == set(TARGETS)
+             and manifest.get("holds") == sorted(HOLDS), "authorization")
+    return raw, manifest
+
+
+def _exact_marker(runtime, job_id, bound, *, require_no_claim):
+    job = runtime.ledger.get_job(job_id)
+    social, approval = job.get("social") or {}, (job.get("social") or {}).get("approval") or {}
+    owner_id = ((runtime.config.get("slack") or {}).get("user_id")
+                if isinstance(getattr(runtime, "config", None), dict) else None)
+    _require(job.get("stage") == "social_approved"
+             and social.get("revision") == TARGETS[job_id] == bound.get("revision")
+             and fingerprint(social.get("proposal")) == bound["revision"]
+             and approval.get("action") == "approved"
+             and approval.get("revision") == bound["revision"]
+             and isinstance(owner_id, str) and owner_id
+             and approval.get("user_id") == owner_id
+             and isinstance(approval.get("request_id"), str), "successor_job_state")
+    marker_path = runtime.root / "buffer-publications" / (bound["revision"] + ".json")
+    raw, marker = _read(marker_path)
+    archive_path = (runtime.root / "buffer-preflight-reconciliation" /
+                    (job_id + "-original-marker.json"))
+    archived = _bytes(archive_path)
+    receipts = marker.get("ownerTransportReceipts")
+    _require(raw == archived and hashlib.sha256(raw).hexdigest() == bound.get("sha256")
+             and len(raw) == bound.get("bytes")
+             and marker.get("phase") == "dedup" and marker.get("bufferRequests") == 1
+             and marker.get("jobId") == job_id
+             and marker.get("approvalRequestId") == approval.get("request_id")
+             and marker.get("revision") == marker.get("proposalFingerprint") == bound["revision"]
+             and marker.get("pending") is None and marker.get("postId") is None
+             and isinstance(receipts, list) and len(receipts) == 1
+             and receipts[0].get("ordinal") == 1 and receipts[0].get("method") == "preflight"
+             and receipts[0].get("outcome") == "unknown" and receipts[0].get("receipt") is None,
+             "successor_marker_archive")
+    claim = (runtime.root / "buffer-preflight-reconciliation" /
+             (job_id + "-resume-claim.json"))
+    if require_no_claim:
+        _require(not claim.exists(), "successor_resume_claim_exists")
+    return {"revision": bound["revision"], "markerSha256": bound["sha256"],
+            "archiveSha256": hashlib.sha256(archived).hexdigest(),
+            "approvalRequestId": approval["request_id"]}
+
+
+def _no_owner_effects(operations):
+    _require(GOVERNOR_DB.is_file() and not GOVERNOR_DB.is_symlink(), "owner_state")
+    uri = "file:" + str(GOVERNOR_DB) + "?mode=ro"
+    with sqlite3.connect(uri, uri=True) as db:
+        for operation in operations:
+            _require(db.execute("SELECT 1 FROM buffer_requests WHERE operation_id=?",
+                                (operation,)).fetchone() is None, "owner_operation_exists")
+    for path in CLAIM_ROOT.glob("*.claim.json"):
+        _, value = _read(path)
+        _require(value.get("operationId") not in operations, "owner_claim_exists")
+
+
+def prepare_successor(runtime, owner_grant):
+    grant = _successor_grant(owner_grant)
+    configured = _release_configuration()
+    _require(configured is not None, "owner_release_review_missing")
+    paths, release = configured
+    old_raw, old = _authorization(runtime)
+    _require((old.get("ownerEvidence") or {}).get("codeSha256") == _code_hashes(),
+             "old_owner_code_changed")
+    old_code = old["ownerEvidence"]["codeSha256"]
+    for path in (*CODE_PATHS, V1_ENTRYPOINT):
+        matches = [name for name, value in paths.items() if value.resolve(strict=False)
+                   == path.resolve(strict=False)]
+        _require(len(matches) == 1 and matches[0] in release["previousSha256"],
+                 "old_owner_release_unbound")
+        if path in CODE_PATHS:
+            _require(release["previousSha256"][matches[0]] == old_code[path.name],
+                     "old_owner_release_unbound")
+    _release_hashes(paths, release)
+    operations = old["ownerEvidence"].get("operations")
+    _require(isinstance(operations, list) and len(operations) == len(TARGETS)
+             and len(set(operations)) == len(operations), "authorization")
+    markers = {job_id: _exact_marker(runtime, job_id, old["markers"][job_id],
+                                     require_no_claim=True)
+               for job_id in TARGETS}
+    expected_operations = [_operation(job_id, TARGETS[job_id], markers[job_id]["approvalRequestId"])
+                           for job_id in TARGETS]
+    _require(operations == expected_operations, "authorization")
+    _no_owner_effects(operations)
+    return {"schemaVersion": 2, "kind": SUCCESSOR_KIND, "scope": SUCCESSOR_SCOPE,
+            "previousAuthorizationSha256": hashlib.sha256(old_raw).hexdigest(),
+            "ownerGrantSha256": fingerprint(grant),
+            "ownerInstructionReference": SUCCESSOR_OWNER_INSTRUCTION,
+            "markers": markers, "operations": operations, "release": release}
+
+
+def apply_successor(runtime, manifest, owner_grant):
+    _require(manifest == prepare_successor(runtime, owner_grant), "successor_state_drift")
+    path = runtime.root / "buffer-preflight-reconciliation" / SUCCESSOR_NAME
+    _write_once(path, canonical(manifest).encode())
+    return manifest
+
+
+def _readiness_authorization(runtime, job, old_raw, old):
+    configured = _release_configuration()
+    if configured is None:
+        _require((old.get("ownerEvidence") or {}).get("codeSha256") == _code_hashes(),
+                 "owner_code_changed")
+        return old
+    paths, release = configured
+    path = runtime.root / "buffer-preflight-reconciliation" / SUCCESSOR_NAME
+    _require(path.is_file(), "owner_successor_missing")
+    _, successor = _read(path)
+    fields = {"schemaVersion", "kind", "scope", "previousAuthorizationSha256",
+              "ownerGrantSha256", "ownerInstructionReference", "markers", "operations", "release"}
+    _require(set(successor) == fields and successor.get("schemaVersion") == 2
+             and successor.get("kind") == SUCCESSOR_KIND
+             and successor.get("scope") == SUCCESSOR_SCOPE
+             and successor.get("previousAuthorizationSha256") == hashlib.sha256(old_raw).hexdigest()
+             and isinstance(successor.get("ownerGrantSha256"), str)
+             and re.fullmatch(r"[a-f0-9]{64}", successor["ownerGrantSha256"])
+             and successor.get("ownerInstructionReference") == SUCCESSOR_OWNER_INSTRUCTION
+             and successor.get("release") == release
+             and successor.get("operations") == (old.get("ownerEvidence") or {}).get("operations")
+             and set(successor.get("markers") or {}) == set(TARGETS),
+             "successor_authorization")
+    _release_hashes(paths, release)
+    bound = old["markers"][job["id"]]
+    _require(successor["markers"][job["id"]]
+             == _exact_marker(runtime, job["id"], bound, require_no_claim=False),
+             "successor_authorization")
+    return successor
 
 
 def prepare(runtime, owner_grant, now):
@@ -143,12 +344,8 @@ def apply(runtime, manifest, owner_grant, now):
 
 def readiness(runtime, job, now):
     _require(TARGETS.get(job.get("id")) == (job.get("social") or {}).get("revision"), "target")
-    _, manifest = _read(runtime.root / "buffer-preflight-reconciliation/authorization.json")
-    _require(manifest.get("schemaVersion") == 1 and manifest.get("kind") == KIND
-             and manifest.get("scope") == SCOPE and set(manifest.get("markers") or {}) == set(TARGETS)
-             and manifest.get("holds") == sorted(HOLDS), "authorization")
-    _require((manifest.get("ownerEvidence") or {}).get("codeSha256") == _code_hashes(),
-             "owner_code_changed")
+    old_raw, manifest = _authorization(runtime)
+    authorization = _readiness_authorization(runtime, job, old_raw, manifest)
     bound = manifest["markers"][job["id"]]
     raw = (runtime.root / "buffer-publications" / (bound["revision"] + ".json")).read_bytes()
     archived = (runtime.root / "buffer-preflight-reconciliation" /
@@ -182,7 +379,7 @@ def readiness(runtime, job, now):
     if governor["available"] < minimum:
         return {"ready": False, "reason": "buffer_owner_headroom_wait",
                 "available": governor["available"], "required": minimum}
-    return {"ready": True, "manifestSha256": fingerprint(manifest)}
+    return {"ready": True, "manifestSha256": fingerprint(authorization)}
 
 
 def claim(runtime, job, ready):
