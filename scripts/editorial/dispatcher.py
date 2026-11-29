@@ -459,6 +459,7 @@ class DeterministicDispatcher:
             if (not regular_incomplete and self.runtime.config.get('generationEnabled') is True
                     and len(pending) < 3 and self.runtime.supplemental_due(now)):
                 base['actions'].append({'kind':'produce_supplemental','jobId':None})
+                return base
             base['actions'].extend(social_actions)
             return base
         if (self.runtime.config.get('generationEnabled') is True
@@ -473,5 +474,6 @@ class DeterministicDispatcher:
         if (self.runtime.config.get('generationEnabled') is True and len(pending) < 3
                 and self.runtime.supplemental_due(now)):
             base['actions'].append({'kind': 'produce_supplemental', 'jobId': None})
+            return base
         base['actions'].extend(social_actions)
         return base
