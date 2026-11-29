@@ -113,7 +113,10 @@ def _release_configuration():
                      for value in [*previous.values(), *current.values()]),
              "owner_release_review")
     _require(REVIEWED_FOLLOWUP_ENTRYPOINT.resolve(strict=False)
-             == resolved[release["entrypoint"]], "owner_entrypoint_not_selected")
+             == resolved[release["entrypoint"]]
+             and base.OWNER_ENTRYPOINT.resolve(strict=False)
+             == REVIEWED_FOLLOWUP_ENTRYPOINT.resolve(strict=False),
+             "owner_entrypoint_not_selected")
     try:
         freeze = REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH.resolve(strict=False)
         _require(freeze.is_relative_to(root), "owner_freeze_receipt_path")
@@ -140,7 +143,7 @@ def _release_configuration():
 def _v2_authorization(old_raw, old, v2_raw, v2):
     _require(hashlib.sha256(v2_raw).hexdigest() == EXPECTED_V2_AUTHORIZATION_SHA256,
              "previous_successor_changed")
-    configured = base._release_configuration()
+    configured = base._release_configuration(require_selected_entrypoint=False)
     _require(configured is not None, "previous_release_missing")
     paths, release = configured
     base._release_hashes(paths, release)
@@ -164,24 +167,55 @@ def _v2_authorization(old_raw, old, v2_raw, v2):
     return release
 
 
-def _exact_markers(runtime, old, *, require_no_claim):
+def _operations(old):
     operations = (old.get("ownerEvidence") or {}).get("operations")
     _require(isinstance(operations, list) and len(operations) == len(base.TARGETS)
              and len(set(operations)) == len(operations), "authorization")
+    return operations
+
+
+def _exact_target_marker(runtime, old, job_id, operation, *, require_no_claim):
+    job = runtime.ledger.get_job(job_id)
+    proposal = (job.get("social") or {}).get("proposal")
+    _require(isinstance(proposal, dict)
+             and isinstance(proposal.get("images"), list) and proposal["images"]
+             and fingerprint(proposal) == base.TARGETS[job_id], "job_state")
+    marker = base._exact_marker(runtime, job_id, old["markers"][job_id],
+                                require_no_claim=require_no_claim)
+    expected = base._operation(job_id, base.TARGETS[job_id],
+                               marker["approvalRequestId"])
+    _require(operation == expected, "authorization")
+    base._no_owner_effects([operation])
+    return {**marker, "operationId": operation}
+
+
+def _exact_markers(runtime, old, *, require_no_claim):
+    operations = _operations(old)
+    markers = {job_id: _exact_target_marker(
+        runtime, old, job_id, operations[index], require_no_claim=require_no_claim)
+        for index, job_id in enumerate(base.TARGETS)}
+    return markers, operations
+
+
+def _immutable_markers(old, v2):
+    operations = _operations(old)
+    _require(set(v2.get("markers") or {}) == set(base.TARGETS),
+             "previous_successor_authorization")
     markers = {}
+    fields = {"revision", "markerSha256", "archiveSha256", "approvalRequestId"}
     for index, job_id in enumerate(base.TARGETS):
-        job = runtime.ledger.get_job(job_id)
-        proposal = (job.get("social") or {}).get("proposal")
-        _require(isinstance(proposal, dict)
-                 and isinstance(proposal.get("images"), list) and proposal["images"]
-                 and fingerprint(proposal) == base.TARGETS[job_id], "job_state")
-        marker = base._exact_marker(runtime, job_id, old["markers"][job_id],
-                                    require_no_claim=require_no_claim)
+        bound = old["markers"][job_id]
+        marker = v2["markers"][job_id]
+        _require(set(marker) == fields
+                 and marker.get("revision") == bound.get("revision") == base.TARGETS[job_id]
+                 and marker.get("markerSha256") == bound.get("sha256")
+                 and marker.get("archiveSha256") == bound.get("sha256")
+                 and isinstance(marker.get("approvalRequestId"), str)
+                 and marker["approvalRequestId"], "previous_successor_authorization")
         operation = base._operation(job_id, base.TARGETS[job_id],
                                     marker["approvalRequestId"])
         _require(operations[index] == operation, "authorization")
         markers[job_id] = {**marker, "operationId": operation}
-    base._no_owner_effects(operations)
     return markers, operations
 
 
@@ -240,7 +274,12 @@ def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
               "previousSuccessorSha256", "previousReleaseSha256",
               "ownerGrantSha256", "ownerInstructionReference",
               "ownerFreezeReceiptSha256", "markers", "operations", "release"}
-    markers, operations = _exact_markers(runtime, old, require_no_claim=False)
+    _require(job.get("id") in base.TARGETS, "target")
+    markers, operations = _immutable_markers(old, v2)
+    current = _exact_target_marker(
+        runtime, old, job["id"], operations[list(base.TARGETS).index(job["id"])],
+        require_no_claim=False)
+    _require(current == markers[job["id"]], "followup_authorization")
     _require(set(successor) == fields and successor.get("schemaVersion") == 3
              and successor.get("kind") == FOLLOWUP_KIND
              and successor.get("scope") == FOLLOWUP_SCOPE
@@ -260,5 +299,4 @@ def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
              and successor.get("operations") == operations
              and successor.get("release") == release,
              "followup_authorization")
-    _require(job.get("id") in base.TARGETS, "target")
     return successor

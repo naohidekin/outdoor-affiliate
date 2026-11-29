@@ -122,7 +122,7 @@ def _code_hashes():
     return {path.name: hashlib.sha256(_bytes(path)).hexdigest() for path in CODE_PATHS}
 
 
-def _release_configuration():
+def _release_configuration(*, require_selected_entrypoint=True):
     configured = (REVIEWED_DEPENDENCY_PATHS, REVIEWED_DEPENDENCY_RELEASE,
                   REVIEWED_OWNER_FREEZE_RECEIPT_PATH, REVIEWED_OWNER_FREEZE_RECEIPT_SHA256)
     if all(value is None for value in configured):
@@ -163,8 +163,9 @@ def _release_configuration():
              and all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
                      for value in [*previous.values(), *current.values()]),
              "owner_release_review")
-    _require(OWNER_ENTRYPOINT.resolve(strict=False) == resolved[release["entrypoint"]],
-             "owner_entrypoint_not_selected")
+    if require_selected_entrypoint:
+        _require(OWNER_ENTRYPOINT.resolve(strict=False) == resolved[release["entrypoint"]],
+                 "owner_entrypoint_not_selected")
     try:
         receipt_path = REVIEWED_OWNER_FREEZE_RECEIPT_PATH.resolve(strict=False)
         _require(receipt_path.is_relative_to(root), "owner_freeze_receipt_path")
@@ -460,7 +461,9 @@ def apply_successor(runtime, manifest, owner_grant):
 
 
 def _readiness_authorization(runtime, job, old_raw, old):
-    configured = _release_configuration()
+    from buffer_release_followup import followup_enabled, readiness_authorization
+    followup = followup_enabled()
+    configured = _release_configuration(require_selected_entrypoint=not followup)
     if configured is None:
         _require((old.get("ownerEvidence") or {}).get("codeSha256") == _code_hashes(),
                  "owner_code_changed")
@@ -489,8 +492,7 @@ def _readiness_authorization(runtime, job, old_raw, old):
     _require(successor["markers"][job["id"]]
              == _exact_marker(runtime, job["id"], bound, require_no_claim=False),
              "successor_authorization")
-    from buffer_release_followup import followup_enabled, readiness_authorization
-    if followup_enabled():
+    if followup:
         return readiness_authorization(
             runtime, job, old_raw, old, successor_raw, successor)
     return successor
@@ -563,7 +565,10 @@ def readiness(runtime, job, now):
     _require(raw == archived and hashlib.sha256(raw).hexdigest() == bound["sha256"],
              "marker_changed")
     operations = manifest["ownerEvidence"]["operations"]
-    if REVIEWED_PRIORITY_STATUS_CONTRACT is None:
+    from buffer_release_followup import followup_enabled
+    if followup_enabled():
+        pass
+    elif REVIEWED_PRIORITY_STATUS_CONTRACT is None:
         try:
             _owner_state(operations, int(now.timestamp() * 1000))
         except ValueError as error:

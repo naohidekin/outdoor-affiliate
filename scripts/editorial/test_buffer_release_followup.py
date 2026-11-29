@@ -1,5 +1,6 @@
 """Offline tests for the finite Buffer release follow-up authorization."""
 import copy
+from datetime import timedelta, timezone
 import hashlib
 import json
 import os
@@ -117,10 +118,28 @@ class ReleaseFollowupTests(unittest.TestCase):
         }
         for name, value in values.items():
             self._start_patch(followup, name, value)
+        self._start_patch(base, "OWNER_ENTRYPOINT", new_entrypoint)
+        priority_contract = {
+            "schemaVersion": 1,
+            "predicateId": "camp-buffer-priority-followup-fixture-v1",
+            "predicateSha256": "a" * 64,
+            "ownerReleaseSha256": current["v3/release-manifest.json"],
+        }
+        self._start_patch(base, "REVIEWED_PRIORITY_STATUS_CONTRACT", priority_contract)
+        self.followup_priority_contract = priority_contract
         self.followup_paths = paths
         self.followup_release = release
         self.followup_freeze = freeze
         self.followup_entrypoint = new_entrypoint
+
+    def _followup_status(self, *, available=8, refresh=False, contract=None):
+        value = contract or self.followup_priority_contract
+        priority = {**value,
+                    "observedAt": NOW.astimezone(timezone.utc).isoformat(),
+                    "state": "clear",
+                    "expiresAt": (NOW + timedelta(seconds=90)).astimezone(
+                        timezone.utc).isoformat()}
+        self._status(available=available, refresh=refresh, priority=priority)
 
     @staticmethod
     def _grant():
@@ -140,6 +159,19 @@ class ReleaseFollowupTests(unittest.TestCase):
         manifest = followup.prepare_release_successor_v3(self.runtime, self._grant())
         return followup.apply_release_successor_v3(
             self.runtime, manifest, self._grant())
+
+    def _progress_target(self, job_id):
+        self.runtime.ledger.jobs[job_id]["stage"] = "social_scheduled"
+        revision = base.TARGETS[job_id]
+        path = self.root / "buffer-publications" / (revision + ".json")
+        marker = json.loads(path.read_text())
+        marker["phase"] = "scheduled"
+        marker["bufferRequests"] = 2
+        path.write_text(canonical(marker))
+        index = list(base.TARGETS).index(job_id)
+        operation = self.old_manifest["ownerEvidence"]["operations"][index]
+        with sqlite3.connect(self.governor) as db:
+            db.execute("INSERT INTO buffer_requests VALUES (?)", (operation,))
 
     def test_prepare_apply_binds_chain_without_mutating_v2_or_runtime_state(self):
         v2_path = self._install_v2()
@@ -267,7 +299,7 @@ class ReleaseFollowupTests(unittest.TestCase):
         job = self.runtime.ledger.get_job(next(iter(base.TARGETS)))
         with sqlite3.connect(self.governor) as db:
             db.execute("DELETE FROM buffer_work_outbox")
-        self._status(available=8, refresh=False)
+        self._followup_status()
         ready = base.readiness(self.runtime, job, NOW)
         self.assertTrue(ready["ready"])
         self.assertEqual(fingerprint(manifest), ready["manifestSha256"])
@@ -295,6 +327,77 @@ class ReleaseFollowupTests(unittest.TestCase):
         _, successor = base._read(
             self.root / "buffer-preflight-reconciliation" / base.SUCCESSOR_NAME)
         self.assertEqual(fingerprint(successor), ready["manifestSha256"])
+
+    def test_followup_requires_live_client_to_select_reviewed_new_entrypoint(self):
+        self._install_v2()
+        self._arm_followup()
+        with patch.object(base, "OWNER_ENTRYPOINT", self.v2_entrypoint):
+            with self.assertRaisesRegex(ValueError, "owner_entrypoint_not_selected"):
+                followup.prepare_release_successor_v3(self.runtime, self._grant())
+
+    def test_disabled_legacy_still_requires_old_v2_entrypoint_selection(self):
+        self._install_v2()
+        job = self.runtime.ledger.get_job(next(iter(base.TARGETS)))
+        replacement = self.owner / "unreviewed-new-entrypoint.mjs"
+        write(replacement, {"entrypoint": "unreviewed"})
+        with patch.object(base, "OWNER_ENTRYPOINT", replacement):
+            with self.assertRaisesRegex(ValueError, "owner_entrypoint_not_selected"):
+                base.readiness(self.runtime, job, NOW)
+
+    def test_first_target_progress_does_not_block_second_target_one_shot_claim(self):
+        manifest = self._prepare_ready_fixture()
+        first, second = tuple(base.TARGETS)
+        with sqlite3.connect(self.governor) as db:
+            db.execute("DELETE FROM buffer_work_outbox")
+        self._followup_status()
+
+        first_job = self.runtime.ledger.get_job(first)
+        first_ready = base.readiness(self.runtime, first_job, NOW)
+        base.claim(self.runtime, first_job, first_ready)
+        self._progress_target(first)
+
+        second_job = self.runtime.ledger.get_job(second)
+        second_ready = base.readiness(self.runtime, second_job, NOW)
+        self.assertEqual(fingerprint(manifest), second_ready["manifestSha256"])
+        base.claim(self.runtime, second_job, second_ready)
+        with self.assertRaisesRegex(ValueError, "already_applied"):
+            base.claim(self.runtime, first_job, first_ready)
+        with self.assertRaisesRegex(ValueError, "job_state"):
+            base.readiness(self.runtime, self.runtime.ledger.get_job(first), NOW)
+        with self.assertRaisesRegex(ValueError, "resume_claim_exists|job_state"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        with self.assertRaisesRegex(ValueError, "resume_claim_exists|job_state"):
+            followup.apply_release_successor_v3(
+                self.runtime, manifest, self._grant())
+
+    def test_second_target_drift_is_rejected_after_first_target_progress(self):
+        self._prepare_ready_fixture()
+        first, second = tuple(base.TARGETS)
+        with sqlite3.connect(self.governor) as db:
+            db.execute("DELETE FROM buffer_work_outbox")
+        self._followup_status()
+        first_job = self.runtime.ledger.get_job(first)
+        base.claim(self.runtime, first_job, base.readiness(self.runtime, first_job, NOW))
+        self._progress_target(first)
+
+        revision = base.TARGETS[second]
+        path = self.root / "buffer-publications" / (revision + ".json")
+        marker = json.loads(path.read_text())
+        marker["bufferRequests"] = 2
+        path.write_text(canonical(marker))
+        with self.assertRaisesRegex(ValueError, "marker_archive"):
+            base.readiness(self.runtime, self.runtime.ledger.get_job(second), NOW)
+
+    def test_followup_waits_when_priority_status_still_names_old_owner_release(self):
+        self._prepare_ready_fixture()
+        job = self.runtime.ledger.get_job(next(iter(base.TARGETS)))
+        with sqlite3.connect(self.governor) as db:
+            db.execute("DELETE FROM buffer_work_outbox")
+        stale = {**self.followup_priority_contract, "ownerReleaseSha256": "b" * 64}
+        self._followup_status(contract=stale)
+        self.assertEqual(
+            {"ready": False, "reason": "buffer_owner_priority_status_wait"},
+            base.readiness(self.runtime, job, NOW))
 
     def test_wrong_owner_grant_and_partial_configuration_fail_closed(self):
         self._install_v2()
