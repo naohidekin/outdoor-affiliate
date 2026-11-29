@@ -458,6 +458,90 @@ class BufferPublisherTests(unittest.TestCase):
         self.assertNotIn('create_post', [action for action, _ in self.buffer.calls])
         self.assertNotIn('edit_post', [action for action, _ in self.buffer.calls])
 
+    def _guarded_pending(self, pending):
+        self.publisher.settings['dailyRootLimit'] = 3
+        self.publisher.clock = lambda: datetime(2026, 11, 16, 11, 0, tzinfo=JST)
+        binding = {'organizationId': ORG, 'channelId': CHANNEL, 'xAccountId': ACCOUNT}
+        fence = self.root / 'buffer-publications' / ('account-' + ACCOUNT + '.cross-route.json')
+        fence.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fence.write_text(json.dumps({'version': 1, 'binding': binding, 'entries': []}) + '\n')
+        fence.chmod(0o600)
+
+        original_preflight = self.buffer.preflight
+        def preflight(*args):
+            value = original_preflight(*args)
+            value.update(timezone='Asia/Tokyo', postingSchedule=[
+                {'day': day, 'paused': False, 'times': ['08:07', '12:17', '19:17']}
+                for day in ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')])
+            return value
+        self.buffer.preflight = preflight
+        self.buffer.pending_posts = lambda *_: (
+            self.buffer.calls.append(('pending_posts', None)) or copy.deepcopy(pending))
+        self.publisher.x_client = lambda action, payload: (
+            {'userId': ACCOUNT} if action == 'preflight' else
+            {**payload, 'complete': True, 'roots': []})
+        original_post = self.buffer._post
+        def scheduled_post(status=None):
+            value = original_post(status)
+            if value['status'] != 'draft':
+                value['dueAt'] = '2026-11-16T03:17:00Z'
+            return value
+        self.buffer._post = scheduled_post
+
+    def test_guarded_pending_duplicate_holds_without_history_posts_call(self):
+        self._guarded_pending([self.buffer._post('draft')])
+
+        result = self.schedule()
+
+        self.assertEqual('buffer_duplicate_post_hold', result['reason'])
+        actions = [action for action, _ in self.buffer.calls]
+        self.assertEqual(1, actions.count('pending_posts'))
+        self.assertNotIn('posts', actions)
+        self.assertFalse({'create_post', 'edit_post'} & set(actions))
+
+    def test_guarded_future_scheduled_duplicate_holds_without_history_call(self):
+        duplicate = self.buffer._post('scheduled')
+        duplicate['dueAt'] = '2026-11-16T10:17:00Z'
+        self._guarded_pending([duplicate])
+
+        result = self.schedule()
+
+        self.assertEqual('buffer_duplicate_post_hold', result['reason'])
+        actions = [action for action, _ in self.buffer.calls]
+        self.assertEqual(1, actions.count('pending_posts'))
+        self.assertNotIn('posts', actions)
+        self.assertFalse({'create_post', 'edit_post'} & set(actions))
+
+    def test_guarded_pending_nonduplicate_keeps_history_and_fresh_postwrite_read(self):
+        other = self.buffer._post('draft')
+        other['text'] = '別の記事です。'
+        other['metadata']['thread'] = [
+            {'text': '別の記事です。', 'assets': other['assets']},
+            {'text': 'https://example.com/other', 'assets': []}]
+        self._guarded_pending([other])
+
+        result = self.schedule()
+
+        self.assertEqual('scheduled', result['status'])
+        actions = [action for action, _ in self.buffer.calls]
+        self.assertEqual(1, actions.count('posts'))
+        self.assertEqual(2, actions.count('pending_posts'))
+        self.assertEqual(1, actions.count('create_post'))
+        self.assertEqual(1, actions.count('edit_post'))
+
+    def test_guarded_invalid_pending_snapshot_holds_before_history_or_mutation(self):
+        invalid = self.buffer._post('draft')
+        invalid['channelId'] = 'other-channel'
+        self._guarded_pending([invalid])
+
+        result = self.schedule()
+
+        self.assertEqual('buffer_daily_capacity_unverified', result['reason'])
+        actions = [action for action, _ in self.buffer.calls]
+        self.assertEqual(1, actions.count('pending_posts'))
+        self.assertNotIn('posts', actions)
+        self.assertFalse({'create_post', 'edit_post'} & set(actions))
+
     def test_article_url_match_from_other_automation_is_held(self):
         other = self.buffer._post('scheduled')
         other['text'] = 'different text'

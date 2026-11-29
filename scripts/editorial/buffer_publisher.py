@@ -190,6 +190,7 @@ class BufferPublisher:
             due_for_poll = _aware(state['dueAt'], 'buffer_due_at_invalid') if state.get('dueAt') else None
             if due_for_poll and now >= due_for_poll:
                 self._reserve_due_attempt(marker, state, now)
+            initial_pending_posts = []
             channel = None
             if self._preflight_due(state, now) or guarded and needs_schedule:
                 channel = self._buffer_call(marker, state, 'preflight', binding['organizationId'],
@@ -208,7 +209,8 @@ class BufferPublisher:
                 try:
                     count, observed, occupied = self._day_roots(
                         marker, state, binding, now.astimezone(JST).date(),
-                        effective_now(), exclude_id=state.get('postId'), fence=fence)
+                        effective_now(), exclude_id=state.get('postId'), fence=fence,
+                        pending_snapshot=initial_pending_posts)
                 except Exception:
                     return self._terminal_hold(marker, state, 'buffer_daily_capacity_unverified')
                 if count >= 3:
@@ -226,6 +228,10 @@ class BufferPublisher:
             if not state.get('postId'):
                 require_approved_social_review(job, self.config['slack']['user_id'], self.config.get('repo'))
                 self._validate_images(proposal)
+                # A terminal pending duplicate saves one history read. The normal
+                # path still reads history and takes a fresh post-write snapshot.
+                if any(self._duplicate(post, proposal) for post in initial_pending_posts):
+                    return self._terminal_hold(marker, state, 'buffer_duplicate_post_hold')
                 lookback = self.settings.get('dedupLookbackDays', 30)
                 _require(isinstance(lookback, int) and 1 <= lookback <= 90, 'buffer_dedup_policy_invalid')
                 posts = self._buffer_call(marker, state, 'posts', binding['organizationId'],
@@ -390,7 +396,7 @@ class BufferPublisher:
             for item in self.client.rate_limits))
 
     def _day_roots(self, marker, state, binding, day, now, *, exclude_id=None,
-                   fence=None, known_post=None):
+                   fence=None, known_post=None, pending_snapshot=None):
         today = now.astimezone(JST).date()
         _require(day >= today, 'buffer_capacity_day_past')
         start = datetime.combine(day, datetime.min.time(), tzinfo=JST)
@@ -440,6 +446,10 @@ class BufferPublisher:
                 observed.append(due)
                 if post.get('isCustomScheduled') is False and post.get('shareMode') == 'addToQueue':
                     occupied.add(due)
+        if pending_snapshot is not None:
+            _require(isinstance(pending_snapshot, list) and not pending_snapshot,
+                     'buffer_pending_snapshot_invalid')
+            pending_snapshot.extend(copy.deepcopy(posts))
         if fence is not None:
             by_id = {post['id']: post for post in posts}
             if isinstance(known_post, dict) and known_post.get('id') == exclude_id:
