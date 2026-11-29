@@ -13,6 +13,7 @@ from unittest.mock import patch
 import buffer_preflight_reconciliation as base
 import buffer_release_followup as followup
 import buffer_admission_client as admission
+import buffer_owner_oauth_client as owner_client
 from ledger import canonical, fingerprint
 import test_buffer_preflight_reconciliation as fixture
 
@@ -36,6 +37,17 @@ class ReleaseFollowupTests(unittest.TestCase):
 
     def setUp(self):
         fixture.ReconciliationTests.setUp(self)
+        for target, names in (
+                (admission, (
+                    "ENTRYPOINT", "REVIEWED_DEPENDENCY_ENTRYPOINT",
+                    "REVIEWED_CONTROL_SOURCE_PATH", "REVIEWED_CONTROL_SOURCE_SHA256",
+                    "REVIEWED_SOURCE_PATHS", "REVIEWED_SOURCE_CURRENT_SHA256")),
+                (owner_client, (
+                    "REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT",
+                    "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS",
+                    "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256"))):
+            for name in names:
+                self._start_patch(target, name, None)
         self._bind_image_bearing_proposals()
 
     def tearDown(self):
