@@ -33,10 +33,10 @@ EXPECTED_SOURCE_COUNT = 145
 
 # A later source-only arming commit must fill every value together.  Keeping
 # these absent preserves the already deployed V4 selector byte-for-byte.
-REVIEWED_SOURCE_MANIFEST_PATH = None
-REVIEWED_PARENT_AUTHORIZATION_SHA256 = None
-REVIEWED_PARENT_MANIFEST_SHA256 = None
-REVIEWED_PARENT_RECEIPT_SHA256 = None
+REVIEWED_SOURCE_MANIFEST_PATH = Path("/Users/yuueikaiakabaneshounikakurinikku/Library/Application Support/CampGearLabCodex/editorial/buffer-preflight-reconciliation/main-source-manifest-v3.json")
+REVIEWED_PARENT_AUTHORIZATION_SHA256 = "4f3ec68679c30d8a18137a02dfb50722b4897f96e9b33fe6e276f1864bdc2cc2"
+REVIEWED_PARENT_MANIFEST_SHA256 = "f3554e959818ae466fa601339b005257bf879eec05161ab90baf7f62c7121131"
+REVIEWED_PARENT_RECEIPT_SHA256 = "9fd8bf30c7f419a8f75193f082696db3f51f3a75cbb62c4c76aa5a8df7152ca9"
 
 
 def _require(value, reason):
