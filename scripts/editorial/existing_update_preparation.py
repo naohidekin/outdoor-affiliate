@@ -20,6 +20,11 @@ from catalog import CatalogError
 JST = timezone(timedelta(hours=9))
 MAX_CANDIDATES = 3
 SOURCE_MAX_AGE = timedelta(hours=6)
+SOURCE_DIAGNOSTIC_MAX_PRODUCTS = 3
+SOURCE_DIAGNOSTIC_MAX_IMAGES = 3
+SOURCE_DIAGNOSTIC_IMAGE_TYPES = {
+    'image/gif', 'image/jpeg', 'image/png', 'image/webp'}
+SOURCE_DIAGNOSTIC_MAX_IMAGE_BYTES = 8 * 1024 * 1024
 CANONICAL_ORIGIN = 'https://camp-gear-lab.com'
 RECOVERY_KIND = 'routine_existing_improvement_recovery_v1'
 SUPERSESSION_KIND = 'routine_existing_improvement_supersession_v1'
@@ -35,9 +40,80 @@ class SourceVerificationError(ValueError):
     ALLOWED = {'facts_unverified', 'images_unverified', 'affiliate_unverified',
                'stale_evidence', 'binding_mismatch', 'gather_failed', 'unknown'}
 
-    def __init__(self, category):
+    def __init__(self, category, gathered=None):
         super().__init__('source_verification_failed')
         self.category = category if category in self.ALLOWED else 'unknown'
+        self.diagnostics = _safe_source_diagnostics(gathered, self.category)
+
+
+def _safe_source_diagnostics(gathered, category):
+    """Project bounded failure evidence without URLs, text, or raw exceptions."""
+    if not isinstance(gathered, dict):
+        return None
+    checks = gathered.get('checks')
+    safe_checks = {key: checks[key] for key in ('facts', 'images', 'affiliate')
+                   if isinstance(checks, dict) and type(checks.get(key)) is bool}
+    evidence_container = gathered.get('evidence')
+    evidence = (evidence_container.get('products')
+                if isinstance(evidence_container, dict) else None)
+    evidence = evidence if isinstance(evidence, list) else []
+    failed = []
+    check_key = {'facts_unverified': 'facts', 'images_unverified': 'images',
+                 'affiliate_unverified': 'affiliate'}.get(category)
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        product_id = item.get('productId')
+        if (not isinstance(product_id, str) or len(product_id) > 128
+                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]*', product_id)):
+            continue
+        item_checks = {key: item[key] for key in ('facts', 'images', 'affiliate')
+                       if type(item.get(key)) is bool}
+        is_failed = (item_checks.get(check_key) is not True if check_key else
+                     any(item_checks.get(key) is not True
+                         for key in ('facts', 'images', 'affiliate')))
+        if is_failed:
+            failed.append((product_id, item_checks))
+        if len(failed) == SOURCE_DIAGNOSTIC_MAX_PRODUCTS:
+            break
+    images = gathered.get('images')
+    images = images if isinstance(images, list) else []
+    failed_products = []
+    for product_id, item_checks in failed:
+        safe_images = []
+        for image in images:
+            if not isinstance(image, dict) or image.get('productId') != product_id:
+                continue
+            content_type = image.get('contentType')
+            digest = image.get('sha256')
+            size = image.get('size')
+            safe_images.append({
+                'identitySourcePresent': (isinstance(image.get('identitySource'), str)
+                                          and bool(image['identitySource'])),
+                'contentType': (content_type if isinstance(content_type, str)
+                                and content_type in
+                                SOURCE_DIAGNOSTIC_IMAGE_TYPES else None),
+                'sha256': (digest if isinstance(digest, str)
+                           and re.fullmatch(r'[a-f0-9]{64}', digest) else None),
+                'size': (size if type(size) is int
+                         and 0 <= size <= SOURCE_DIAGNOSTIC_MAX_IMAGE_BYTES else None),
+                'verified': (image.get('verified')
+                             if type(image.get('verified')) is bool else None),
+            })
+            if len(safe_images) == SOURCE_DIAGNOSTIC_MAX_IMAGES:
+                break
+        failed_products.append({'productId': product_id, 'checks': item_checks,
+                                'images': safe_images})
+    result = {'failedProductIds': [item[0] for item in failed],
+              'checks': safe_checks, 'failedProducts': failed_products}
+    return result if safe_checks or failed_products else None
+
+
+def _source_failure(error):
+    result = {'category': error.category, 'retryable': False}
+    if error.diagnostics:
+        result['diagnostics'] = copy.deepcopy(error.diagnostics)
+    return result
 
 
 def public_revision_reference(base):
@@ -212,20 +288,22 @@ def _source_proof(gathered, products, now):
                           ('images', 'images_unverified'),
                           ('affiliate', 'affiliate_unverified')):
         if checks.get(key) is not True:
-            raise SourceVerificationError(category)
-    evidence = (gathered.get('evidence') or {}).get('products')
+            raise SourceVerificationError(category, gathered)
+    evidence_container = gathered.get('evidence')
+    evidence = (evidence_container.get('products')
+                if isinstance(evidence_container, dict) else None)
     if (gathered.get('blocked') is True
             or gathered.get('productIds') != product_ids
             or gathered.get('products') != products
             or not isinstance(evidence, list)
             or [item.get('productId') for item in evidence
                 if isinstance(item, dict)] != product_ids):
-        raise SourceVerificationError('binding_mismatch')
+        raise SourceVerificationError('binding_mismatch', gathered)
     observed = []
     for item in evidence:
         if (not isinstance(item, dict) or item.get('facts') is not True
                 or item.get('images') is not True or item.get('affiliate') is not True):
-            raise SourceVerificationError('binding_mismatch')
+            raise SourceVerificationError('binding_mismatch', gathered)
         checked = timestamp(item.get('checkedAt'))
         if checked > now or now - checked > SOURCE_MAX_AGE:
             raise SourceVerificationError('stale_evidence')
@@ -424,7 +502,7 @@ def prepare_existing_update(runtime, analytics_context, live_catalog, *, now=Non
     except SourceVerificationError as error:
         hold = dict(planned, status='hold',
                     sourceHoldReasons=['source_verification_failed'],
-                    sourceFailure={'category': error.category, 'retryable': False})
+                    sourceFailure=_source_failure(error))
         return runtime.ledger.complete_existing_improvement_attempt(
             period, input_hash, hold, now=now)
     analysis = _analysis_binding(period, selected['rank'], selected['url'], base,
@@ -533,7 +611,7 @@ def prepare_existing_update_recovery(
     except SourceVerificationError as error:
         hold = dict(planned, status='hold',
                     sourceHoldReasons=['source_verification_failed'],
-                    sourceFailure={'category': error.category, 'retryable': False})
+                    sourceFailure=_source_failure(error))
         return runtime.ledger.complete_existing_improvement_recovery_attempt(
             period, input_hash, expected_original_result_hash, hold, now=now)
     analysis = _analysis_binding(period, selected['rank'], selected['url'], base,

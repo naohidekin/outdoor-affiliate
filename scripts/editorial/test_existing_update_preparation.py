@@ -13,7 +13,10 @@ from existing_update_preparation import (prepare_existing_update,
                                          prepare_existing_update_recovery,
                                          prepare_existing_improvement_supersession,
                                          apply_existing_improvement_supersession,
-                                         public_revision_reference)
+                                         public_revision_reference,
+                                         SourceVerificationError,
+                                         _safe_source_diagnostics,
+                                         _source_failure)
 from ledger import Ledger, canonical, fingerprint
 from model_budget import ModelBudget
 from page_intent import project_page_intent
@@ -315,6 +318,128 @@ class ExistingUpdatePreparationTests(unittest.TestCase):
                          first['sourceFailure'])
         self.assertEqual(1, self.catalog.gather_revision.call_count)
         self.assertNotIn('private source detail', canonical(first))
+
+    def test_image_failure_receipt_keeps_only_bounded_typed_diagnostics(self):
+        gathered = self.catalog._gather(
+            {'productIds': ['product-1']}, self.live,
+            {'candidateProducts': [product()]})
+        gathered['checks']['images'] = False
+        gathered['evidence']['products'][0]['images'] = False
+        gathered['images'] = [{
+            'productId': 'product-1',
+            'url': 'https://private.example/image.png?token=secret',
+            'finalUrl': 'https://redirect.example/private',
+            'identitySource': 'https://maker.example/product-1',
+            'contentType': 'image/png', 'sha256': 'a' * 64,
+            'size': 4321, 'verified': False,
+            'text': 'must not enter the receipt'}]
+        self.catalog.gather_revision.side_effect = lambda *_: copy.deepcopy(gathered)
+
+        result = self.prepare()
+
+        self.assertEqual('hold', result['status'])
+        self.assertEqual('images_unverified', result['sourceFailure']['category'])
+        diagnostics = result['sourceFailure']['diagnostics']
+        self.assertEqual(['product-1'], diagnostics['failedProductIds'])
+        self.assertEqual({'facts': True, 'images': False, 'affiliate': True},
+                         diagnostics['checks'])
+        self.assertEqual({
+            'productId': 'product-1',
+            'checks': {'facts': True, 'images': False, 'affiliate': True},
+            'images': [{'identitySourcePresent': True,
+                        'contentType': 'image/png', 'sha256': 'a' * 64,
+                        'size': 4321, 'verified': False}]},
+            diagnostics['failedProducts'][0])
+        encoded = canonical(result['sourceFailure'])
+        self.assertNotIn('http', encoded)
+        self.assertNotIn('token', encoded)
+        self.assertNotIn('text', encoded)
+
+    def test_source_diagnostics_reject_untrusted_fields_and_bound_cardinality(self):
+        products = []
+        images = []
+        for index in range(5):
+            pid = 'product-' + str(index)
+            products.append({'productId': pid, 'facts': True,
+                             'images': False, 'affiliate': True,
+                             'issues': ['raw failure detail']})
+            for image_index in range(5):
+                images.append({
+                    'productId': pid, 'url': 'https://secret.example/' + str(index),
+                    'identitySource': 'https://maker.example/' + pid,
+                    'contentType': ('image/jpeg' if image_index == 0
+                                    else ['text/html']),
+                    'sha256': ('b' * 64 if image_index == 0 else 'not-a-hash'),
+                    'size': (256 if image_index == 0 else 99 * 1024 * 1024),
+                    'verified': (False if image_index == 0 else 'false')})
+        products.insert(0, {'productId': '../unsafe', 'facts': False,
+                            'images': False, 'affiliate': False})
+        value = _safe_source_diagnostics({
+            'checks': {'facts': True, 'images': False, 'affiliate': True,
+                       'private': 'do not retain'},
+            'evidence': {'products': products}, 'images': images,
+            'rawException': 'provider secret'}, 'images_unverified')
+
+        self.assertEqual(['product-0', 'product-1', 'product-2'],
+                         value['failedProductIds'])
+        self.assertEqual(3, len(value['failedProducts']))
+        self.assertTrue(all(len(item['images']) == 3
+                            for item in value['failedProducts']))
+        self.assertEqual('image/jpeg', value['failedProducts'][0]['images'][0][
+            'contentType'])
+        self.assertIsNone(value['failedProducts'][0]['images'][1]['contentType'])
+        self.assertIsNone(value['failedProducts'][0]['images'][1]['sha256'])
+        self.assertIsNone(value['failedProducts'][0]['images'][1]['size'])
+        self.assertIsNone(value['failedProducts'][0]['images'][1]['verified'])
+        encoded = canonical(value)
+        self.assertLess(len(encoded.encode('utf-8')), 4096)
+        self.assertNotIn('http', encoded)
+        self.assertNotIn('raw failure', encoded)
+        self.assertNotIn('provider secret', encoded)
+        self.assertEqual({'failedProductIds': [],
+                          'checks': {'images': False}, 'failedProducts': []},
+                         _safe_source_diagnostics(
+                             {'checks': {'images': False}, 'evidence': 'invalid'},
+                             'images_unverified'))
+        arbitrary = _source_failure(SourceVerificationError(
+            'images_unverified', {'url': 'https://secret.example',
+                                  'rawException': 'provider secret'}))
+        self.assertEqual({'category': 'images_unverified', 'retryable': False},
+                         arbitrary)
+
+    def test_facts_failure_remains_a_hold_and_success_still_queues(self):
+        gathered = self.catalog._gather(
+            {'productIds': ['product-1']}, self.live,
+            {'candidateProducts': [product()]})
+        gathered['checks']['facts'] = False
+        gathered['evidence']['products'][0]['facts'] = False
+        self.catalog.gather_revision.side_effect = lambda *_: copy.deepcopy(gathered)
+        held = self.prepare()
+        self.assertEqual('hold', held['status'])
+        self.assertEqual('facts_unverified', held['sourceFailure']['category'])
+
+        other_root = Path(self.temp.name) / 'successful-state'
+        other = SimpleNamespace(ledger=Ledger(other_root, 'owner'),
+                                catalog=CatalogFake())
+        queued = prepare_existing_update(other, analytics(), self.live, now=NOW)
+        self.assertEqual('queued', queued['status'])
+
+    def test_malformed_evidence_becomes_bounded_hold_not_diagnostic_crash(self):
+        gathered = self.catalog._gather(
+            {'productIds': ['product-1']}, self.live,
+            {'candidateProducts': [product()]})
+        gathered['evidence'] = ['untrusted']
+        self.catalog.gather_revision.side_effect = lambda *_: copy.deepcopy(gathered)
+
+        result = self.prepare()
+
+        self.assertEqual('hold', result['status'])
+        self.assertEqual('binding_mismatch', result['sourceFailure']['category'])
+        self.assertEqual({'failedProductIds': [],
+                          'checks': {'facts': True, 'images': True,
+                                     'affiliate': True},
+                          'failedProducts': []},
+                         result['sourceFailure']['diagnostics'])
 
     def test_source_checked_during_gather_uses_finish_clock(self):
         self.catalog.now = NOW + timedelta(minutes=1)
