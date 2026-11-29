@@ -1,6 +1,7 @@
 """Offline tests for the finite Buffer release follow-up authorization."""
 import copy
 from datetime import timedelta, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -11,12 +12,22 @@ from unittest.mock import patch
 
 import buffer_preflight_reconciliation as base
 import buffer_release_followup as followup
+import buffer_admission_client as admission
 from ledger import canonical, fingerprint
 import test_buffer_preflight_reconciliation as fixture
 
 
 NOW = fixture.NOW
 write = fixture.write
+MAIN_SOURCE_PATHS = (
+    "package-lock.json",
+    "scripts/editorial/buffer_admission_client.py",
+    "scripts/editorial/buffer_owner_oauth_client.py",
+    "scripts/editorial/buffer_preflight_reconciliation.py",
+    "scripts/editorial/buffer_publisher.py",
+    "scripts/editorial/buffer_release_followup.py",
+    "scripts/editorial/runtime.py",
+)
 
 
 class ReleaseFollowupTests(unittest.TestCase):
@@ -131,6 +142,57 @@ class ReleaseFollowupTests(unittest.TestCase):
         self.followup_release = release
         self.followup_freeze = freeze
         self.followup_entrypoint = new_entrypoint
+        self._install_main_source_receipt()
+
+    def _install_main_source_receipt(self):
+        repository = self.root / "main-deploy"
+        source_paths = {}
+        source_hashes = {}
+        for relative in MAIN_SOURCE_PATHS:
+            path = repository / relative
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.write_bytes(("fixture:" + relative).encode())
+            path.chmod(0o600)
+            source_paths[relative] = str(path)
+            source_hashes[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.runtime.config["buffer"] = {"initialSnapshotEnabled": False}
+        bindings = {
+            "admissionConfiguration": {
+                "ENTRYPOINT": None,
+                "REVIEWED_DEPENDENCY_ENTRYPOINT": None,
+                "REVIEWED_CONTROL_SOURCE_PATH": None,
+                "REVIEWED_CONTROL_SOURCE_SHA256": None,
+                "REVIEWED_SOURCE_PATHS": None,
+                "REVIEWED_SOURCE_CURRENT_SHA256": None,
+                "REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT": None,
+                "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS": None,
+                "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256": None,
+            },
+            "initialSnapshotEnabled": False,
+            "previousSuccessorSha256": self.v2_sha,
+            "targets": copy.deepcopy(base.TARGETS),
+        }
+        manifest = {
+            "schemaVersion": 1,
+            "kind": "camp_main_buffer_runtime_source_manifest_v1",
+            "repositoryRoot": str(repository),
+            "deployCommit": "d" * 40,
+            "sourcePaths": source_paths,
+            "sourceSha256": source_hashes,
+            "configSha256": fingerprint(self.runtime.config),
+            "bindings": bindings,
+        }
+        path = self.root / "reviewed-main-source-manifest.json"
+        write(path, manifest)
+        self._start_patch(followup, "REVIEWED_MAIN_SOURCE_MANIFEST_PATH", path)
+        self._start_patch(followup, "_current_deploy_commit", lambda _root: "d" * 40)
+        receipt = followup.prepare_main_source_receipt(self.runtime)
+        followup.apply_main_source_receipt(self.runtime, receipt)
+        self.main_repository = repository
+        self.main_source_manifest = path
+        self.main_source_receipt = (
+            self.root / "buffer-preflight-reconciliation" /
+            followup.MAIN_SOURCE_RECEIPT_NAME)
 
     def _followup_status(self, *, available=8, refresh=False, contract=None):
         value = contract or self.followup_priority_contract
@@ -143,7 +205,8 @@ class ReleaseFollowupTests(unittest.TestCase):
 
     @staticmethod
     def _grant():
-        return {"schemaVersion": 1, "kind": base.KIND, "scope": base.SCOPE,
+        return {"schemaVersion": 1, "kind": followup.FOLLOWUP_GRANT_KIND,
+                "scope": followup.FOLLOWUP_GRANT_SCOPE,
                 "instructionReference": followup.FOLLOWUP_OWNER_INSTRUCTION,
                 "instructionSha256": followup.FOLLOWUP_OWNER_INSTRUCTION_SHA256}
 
@@ -192,6 +255,8 @@ class ReleaseFollowupTests(unittest.TestCase):
         manifest = followup.prepare_release_successor_v3(self.runtime, self._grant())
         self.assertEqual(3, manifest["schemaVersion"])
         self.assertEqual(self.v2_sha, manifest["previousSuccessorSha256"])
+        self.assertEqual(hashlib.sha256(self.main_source_receipt.read_bytes()).hexdigest(),
+                         manifest["mainSourceReceiptSha256"])
         self.assertEqual(hashlib.sha256(canonical(self.old_release).encode()).hexdigest(),
                          manifest["previousReleaseSha256"])
         self.assertEqual(set(base.TARGETS), set(manifest["markers"]))
@@ -207,6 +272,94 @@ class ReleaseFollowupTests(unittest.TestCase):
                                    (revision + ".json")).read_bytes())
         with self.assertRaisesRegex(ValueError, "already_applied"):
             followup.apply_release_successor_v3(self.runtime, manifest, self._grant())
+
+    def test_followup_rejects_base_grant_even_with_same_instruction(self):
+        self._install_v2()
+        self._arm_followup()
+        base_grant = {"schemaVersion": 1, "kind": base.KIND, "scope": base.SCOPE,
+                      "instructionReference": followup.FOLLOWUP_OWNER_INSTRUCTION,
+                      "instructionSha256": followup.FOLLOWUP_OWNER_INSTRUCTION_SHA256}
+        with self.assertRaisesRegex(ValueError, "owner_grant"):
+            followup.prepare_release_successor_v3(self.runtime, base_grant)
+
+    def test_main_source_receipt_is_write_once_and_requires_runtime_flock(self):
+        self._install_v2()
+        self._arm_followup()
+        receipt = followup.prepare_main_source_receipt(self.runtime)
+        with self.assertRaisesRegex(ValueError, "already_applied"):
+            followup.apply_main_source_receipt(self.runtime, receipt)
+
+        self.main_source_receipt.unlink()
+        lock = (self.root / "runtime.flock").open("a+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(ValueError, "runtime_lock"):
+                followup.prepare_main_source_receipt(self.runtime)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            lock.close()
+
+    def test_main_source_receipt_rejects_source_manifest_config_and_admission_drift(self):
+        self._install_v2()
+        self._arm_followup()
+        original_manifest = self.main_source_manifest.read_bytes()
+        source = self.main_repository / "scripts/editorial/runtime.py"
+        original_source = source.read_bytes()
+
+        source.write_bytes(original_source + b"drift")
+        with self.assertRaisesRegex(ValueError, "main_source_changed"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        source.write_bytes(original_source)
+
+        real_source = source.with_suffix(".real")
+        source.rename(real_source)
+        source.symlink_to(real_source)
+        with self.assertRaisesRegex(ValueError, "main_source_path"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        source.unlink()
+        real_source.rename(source)
+
+        self.runtime.config["buffer"]["initialSnapshotEnabled"] = True
+        with self.assertRaisesRegex(ValueError, "main_source_binding"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        self.runtime.config["buffer"]["initialSnapshotEnabled"] = False
+
+        with patch.object(admission, "ENTRYPOINT", Path("/tmp/unreviewed")):
+            with self.assertRaisesRegex(ValueError, "main_source_binding"):
+                followup.prepare_release_successor_v3(self.runtime, self._grant())
+
+        self.main_source_manifest.write_bytes(original_manifest + b" ")
+        with self.assertRaisesRegex(ValueError, "main_source_receipt"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        self.main_source_manifest.write_bytes(original_manifest)
+
+    def test_main_source_receipt_rejects_receipt_commit_target_and_package_lock_drift(self):
+        self._install_v2()
+        self._arm_followup()
+        receipt_raw = self.main_source_receipt.read_bytes()
+        package_lock = self.main_repository / "package-lock.json"
+        package_raw = package_lock.read_bytes()
+
+        package_lock.write_bytes(package_raw + b"drift")
+        with self.assertRaisesRegex(ValueError, "main_source_changed"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        package_lock.write_bytes(package_raw)
+
+        with patch.object(followup, "_current_deploy_commit", lambda _root: "e" * 40):
+            with self.assertRaisesRegex(ValueError, "main_source_commit"):
+                followup.prepare_release_successor_v3(self.runtime, self._grant())
+
+        original = base.TARGETS.copy()
+        first = next(iter(base.TARGETS))
+        base.TARGETS[first] = "f" * 64
+        with self.assertRaisesRegex(ValueError, "main_source_binding"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
+        base.TARGETS.clear()
+        base.TARGETS.update(original)
+
+        self.main_source_receipt.write_bytes(receipt_raw + b" ")
+        with self.assertRaisesRegex(ValueError, "main_source_receipt"):
+            followup.prepare_release_successor_v3(self.runtime, self._grant())
 
     def test_prepare_rejects_v2_freeze_release_and_dependency_bit_drift(self):
         v2_path = self._install_v2()
@@ -512,6 +665,13 @@ class ReleaseFollowupTests(unittest.TestCase):
             self.assertTrue(followup.followup_enabled())
             with self.assertRaisesRegex(ValueError, "owner_release_review"):
                 followup.prepare_release_successor_v3(self.runtime, self._grant())
+
+        with patch.object(followup, "REVIEWED_FOLLOWUP_DEPENDENCY_PATHS", None), \
+             patch.object(followup, "REVIEWED_FOLLOWUP_DEPENDENCY_RELEASE", None), \
+             patch.object(followup, "REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH", None), \
+             patch.object(followup, "REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256", None), \
+             patch.object(followup, "REVIEWED_FOLLOWUP_ENTRYPOINT", None):
+            self.assertTrue(followup.followup_enabled())
 
 
 if __name__ == "__main__":

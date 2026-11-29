@@ -1,9 +1,13 @@
 """Finite immutable authorization for one reviewed owner release after v2."""
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 
 import buffer_preflight_reconciliation as base
 from ledger import canonical, fingerprint
@@ -11,7 +15,12 @@ from ledger import canonical, fingerprint
 
 FOLLOWUP_KIND = "known_owner_transport_release_followup_v3"
 FOLLOWUP_SCOPE = "exact_two_revision_owner_transport_release_followup_v3"
+FOLLOWUP_GRANT_KIND = "camp_buffer_release_followup_v3_owner_grant"
+FOLLOWUP_GRANT_SCOPE = "exact_two_revision_release_and_main_source_rebinding"
 FOLLOWUP_NAME = "authorization-successor-v3.json"
+MAIN_SOURCE_RECEIPT_NAME = "main-source-receipt-v1.json"
+MAIN_SOURCE_MANIFEST_KIND = "camp_main_buffer_runtime_source_manifest_v1"
+MAIN_SOURCE_RECEIPT_KIND = "camp_main_buffer_runtime_source_receipt_v1"
 FOLLOWUP_OWNER_FREEZE_KIND = "camp_owner_oauth_release_freeze_v3"
 FOLLOWUP_OWNER_INSTRUCTION = (
     "codex-thread:01a19beb-c298-7b23-926f-bbae16a35acd/"
@@ -28,6 +37,19 @@ REVIEWED_FOLLOWUP_DEPENDENCY_RELEASE = None
 REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH = None
 REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256 = None
 REVIEWED_FOLLOWUP_ENTRYPOINT = None
+REVIEWED_MAIN_SOURCE_MANIFEST_PATH = None
+
+MAIN_SOURCE_REQUIRED_PATHS = frozenset({
+    "package-lock.json",
+    "scripts/editorial/buffer_admission_client.py",
+    "scripts/editorial/buffer_owner_oauth_client.py",
+    "scripts/editorial/buffer_preflight_reconciliation.py",
+    "scripts/editorial/buffer_publisher.py",
+    "scripts/editorial/buffer_release_followup.py",
+    "scripts/editorial/runtime.py",
+})
+MAX_MAIN_SOURCE_BYTES = 2 * 1024 * 1024
+GIT = "/usr/bin/git"
 
 
 def _require(value, reason):
@@ -43,19 +65,204 @@ def followup_enabled():
         REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH,
         REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256,
         REVIEWED_FOLLOWUP_ENTRYPOINT,
+        REVIEWED_MAIN_SOURCE_MANIFEST_PATH,
     ))
 
 
 def _expected_owner_grant():
-    return {"schemaVersion": 1, "kind": base.KIND, "scope": base.SCOPE,
+    return {"schemaVersion": 1, "kind": FOLLOWUP_GRANT_KIND,
+            "scope": FOLLOWUP_GRANT_SCOPE,
             "instructionReference": FOLLOWUP_OWNER_INSTRUCTION,
             "instructionSha256": FOLLOWUP_OWNER_INSTRUCTION_SHA256}
 
 
 def _owner_grant(value):
-    grant = base._grant(value)
+    fields = {"schemaVersion", "kind", "scope", "instructionReference",
+              "instructionSha256"}
+    _require(isinstance(value, dict) and set(value) == fields
+             and type(value.get("schemaVersion")) is int
+             and value.get("schemaVersion") == 1
+             and all(isinstance(value.get(name), str) for name in fields - {"schemaVersion"}),
+             "owner_grant")
+    grant = json.loads(canonical(value))
     _require(grant == _expected_owner_grant(), "owner_grant")
     return grant
+
+
+def _current_deploy_commit(repository_root):
+    try:
+        result = subprocess.run(
+            [GIT, "-C", str(repository_root), "rev-parse", "--verify", "HEAD"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False,
+            env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": "/var/empty",
+                 "LANG": "C", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+                 "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0"})
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("buffer_release_followup_main_source_commit") from None
+    value = result.stdout.decode("ascii", "strict").strip() if result.returncode == 0 else ""
+    _require(re.fullmatch(r"[a-f0-9]{40}", value), "main_source_commit")
+    return value
+
+
+def _main_source_bindings(runtime):
+    import buffer_admission_client as admission
+    import buffer_owner_oauth_client as owner_client
+    admission_configuration = {
+        "ENTRYPOINT": admission.ENTRYPOINT,
+        "REVIEWED_DEPENDENCY_ENTRYPOINT": admission.REVIEWED_DEPENDENCY_ENTRYPOINT,
+        "REVIEWED_CONTROL_SOURCE_PATH": admission.REVIEWED_CONTROL_SOURCE_PATH,
+        "REVIEWED_CONTROL_SOURCE_SHA256": admission.REVIEWED_CONTROL_SOURCE_SHA256,
+        "REVIEWED_SOURCE_PATHS": admission.REVIEWED_SOURCE_PATHS,
+        "REVIEWED_SOURCE_CURRENT_SHA256": admission.REVIEWED_SOURCE_CURRENT_SHA256,
+        "REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT":
+            owner_client.REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT,
+        "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS":
+            owner_client.REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS,
+        "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256":
+            owner_client.REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256,
+    }
+    settings = runtime.config.get("buffer")
+    _require(isinstance(settings, dict)
+             and settings.get("initialSnapshotEnabled") is False
+             and all(value is None for value in admission_configuration.values())
+             and len(base.TARGETS) == 2,
+             "main_source_binding")
+    return {"admissionConfiguration": admission_configuration,
+            "initialSnapshotEnabled": False,
+            "previousSuccessorSha256": EXPECTED_V2_AUTHORIZATION_SHA256,
+            "targets": json.loads(canonical(base.TARGETS))}
+
+
+def _source_bytes(path):
+    try:
+        info = path.stat()
+        _require(path.is_file() and not path.is_symlink()
+                 and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                 and not stat.S_IMODE(info.st_mode) & 0o022
+                 and info.st_size <= MAX_MAIN_SOURCE_BYTES,
+                 "main_source_path")
+        raw = path.read_bytes()
+    except OSError:
+        raise ValueError("buffer_release_followup_main_source_path") from None
+    _require(len(raw) <= MAX_MAIN_SOURCE_BYTES, "main_source_path")
+    return raw
+
+
+def _main_source_manifest(runtime):
+    path = REVIEWED_MAIN_SOURCE_MANIFEST_PATH
+    _require(isinstance(path, Path) and path.is_absolute(), "main_source_manifest")
+    raw = base._bytes(path)
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        raise ValueError("buffer_release_followup_main_source_manifest") from None
+    fields = {"schemaVersion", "kind", "repositoryRoot", "deployCommit",
+              "sourcePaths", "sourceSha256", "configSha256", "bindings"}
+    sources = value.get("sourcePaths")
+    hashes = value.get("sourceSha256")
+    try:
+        repository = Path(value.get("repositoryRoot"))
+    except TypeError:
+        repository = Path()
+    _require(set(value) == fields and type(value.get("schemaVersion")) is int
+             and value.get("schemaVersion") == 1
+             and value.get("kind") == MAIN_SOURCE_MANIFEST_KIND
+             and repository.is_absolute() and repository.is_dir()
+             and not repository.is_symlink()
+             and isinstance(value.get("deployCommit"), str)
+             and re.fullmatch(r"[a-f0-9]{40}", value["deployCommit"])
+             and isinstance(sources, dict) and isinstance(hashes, dict)
+             and set(sources) == set(hashes)
+             and MAIN_SOURCE_REQUIRED_PATHS.issubset(sources)
+             and isinstance(value.get("configSha256"), str)
+             and re.fullmatch(r"[a-f0-9]{64}", value["configSha256"]),
+             "main_source_manifest")
+    resolved = {}
+    for name, source in sources.items():
+        _require(isinstance(name, str) and not name.startswith("/")
+                 and ".." not in Path(name).parts
+                 and isinstance(source, str) and Path(source).is_absolute()
+                 and isinstance(hashes[name], str)
+                 and re.fullmatch(r"[a-f0-9]{64}", hashes[name]),
+                 "main_source_manifest")
+        _require(not Path(source).is_symlink(), "main_source_path")
+        expected = (repository / name).resolve(strict=False)
+        actual = Path(source).resolve(strict=False)
+        _require(actual == expected and actual.is_relative_to(repository.resolve(strict=False)),
+                 "main_source_path")
+        resolved[name] = actual
+    _require(len(set(resolved.values())) == len(resolved), "main_source_path")
+    actual_hashes = {name: hashlib.sha256(_source_bytes(source)).hexdigest()
+                     for name, source in resolved.items()}
+    _require(actual_hashes == hashes, "main_source_changed")
+    _require(_current_deploy_commit(repository) == value["deployCommit"],
+             "main_source_commit")
+    bindings = _main_source_bindings(runtime)
+    _require(value.get("configSha256") == fingerprint(runtime.config)
+             and value.get("bindings") == bindings,
+             "main_source_binding")
+    return raw, value, bindings
+
+
+def _main_source_receipt_path(runtime):
+    return (runtime.root / "buffer-preflight-reconciliation" /
+            MAIN_SOURCE_RECEIPT_NAME)
+
+
+def _prepare_main_source_receipt_unlocked(runtime):
+    raw, manifest, bindings = _main_source_manifest(runtime)
+    return {"schemaVersion": 1, "kind": MAIN_SOURCE_RECEIPT_KIND,
+            "sourceManifestPath": str(REVIEWED_MAIN_SOURCE_MANIFEST_PATH),
+            "sourceManifestSha256": hashlib.sha256(raw).hexdigest(),
+            "deployCommit": manifest["deployCommit"],
+            "configSha256": manifest["configSha256"],
+            "bindings": bindings}
+
+
+@contextmanager
+def _runtime_flock(runtime):
+    path = runtime.root / "runtime.flock"
+    _require(not path.is_symlink(), "runtime_lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    stream = os.fdopen(fd, "a+")
+    try:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("buffer_release_followup_runtime_lock") from None
+        yield
+    finally:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+        finally:
+            stream.close()
+
+
+def prepare_main_source_receipt(runtime):
+    """Operator-only read verification under the Runtime lease."""
+    with _runtime_flock(runtime):
+        return _prepare_main_source_receipt_unlocked(runtime)
+
+
+def apply_main_source_receipt(runtime, receipt):
+    """Write one immutable Main source receipt under the Runtime lease."""
+    with _runtime_flock(runtime):
+        expected = _prepare_main_source_receipt_unlocked(runtime)
+        _require(receipt == expected, "main_source_state_drift")
+        base._write_once(_main_source_receipt_path(runtime), canonical(receipt).encode())
+        return receipt
+
+
+def _main_source_receipt(runtime):
+    expected = _prepare_main_source_receipt_unlocked(runtime)
+    raw = base._bytes(_main_source_receipt_path(runtime))
+    try:
+        receipt = json.loads(raw)
+    except (TypeError, ValueError):
+        raise ValueError("buffer_release_followup_main_source_receipt") from None
+    _require(raw == canonical(receipt).encode() and receipt == expected,
+             "main_source_receipt")
+    return raw, receipt
 
 
 def _release_configuration():
@@ -244,6 +451,7 @@ def _read_v2(runtime):
 
 def prepare_release_successor_v3(runtime, owner_grant):
     grant = _owner_grant(owner_grant)
+    main_source_raw, _ = _main_source_receipt(runtime)
     configured = _release_configuration()
     _require(configured is not None, "owner_release_review_missing")
     paths, release = configured
@@ -261,6 +469,7 @@ def prepare_release_successor_v3(runtime, owner_grant):
             "ownerInstructionReference": FOLLOWUP_OWNER_INSTRUCTION,
             "ownerFreezeReceiptSha256":
                 REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256,
+            "mainSourceReceiptSha256": hashlib.sha256(main_source_raw).hexdigest(),
             "markers": markers, "operations": operations, "release": release}
 
 
@@ -273,6 +482,7 @@ def apply_release_successor_v3(runtime, manifest, owner_grant):
 
 
 def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
+    main_source_raw, _ = _main_source_receipt(runtime)
     configured = _release_configuration()
     _require(configured is not None, "owner_release_review_missing")
     paths, release = configured
@@ -284,7 +494,8 @@ def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
     fields = {"schemaVersion", "kind", "scope", "baseAuthorizationSha256",
               "previousSuccessorSha256", "previousReleaseSha256",
               "ownerGrantSha256", "ownerInstructionReference",
-              "ownerFreezeReceiptSha256", "markers", "operations", "release"}
+              "ownerFreezeReceiptSha256", "mainSourceReceiptSha256",
+              "markers", "operations", "release"}
     _require(job.get("id") in base.TARGETS, "target")
     markers, operations = _immutable_markers(old, v2)
     current = _exact_target_marker(
@@ -306,6 +517,8 @@ def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
              == FOLLOWUP_OWNER_INSTRUCTION
              and successor.get("ownerFreezeReceiptSha256")
              == REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256
+             and successor.get("mainSourceReceiptSha256")
+             == hashlib.sha256(main_source_raw).hexdigest()
              and successor.get("markers") == markers
              and successor.get("operations") == operations
              and successor.get("release") == release,
