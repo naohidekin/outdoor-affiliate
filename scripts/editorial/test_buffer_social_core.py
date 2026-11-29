@@ -124,6 +124,7 @@ class BufferSocialCoreTests(unittest.TestCase):
 
         publisher.schedule_or_check = attempt
         self.runtime.buffer_publisher = publisher
+        self.runtime._buffer_initial_readiness = lambda _now: {'ready': True}
         period = self.runtime.ledger.production_schedule.period_key(NOW)
         return job, period
 
@@ -659,6 +660,87 @@ class BufferSocialCoreTests(unittest.TestCase):
             self.runtime.ledger.inspect_buffer_requests(period)[key]
             for key in ('used', 'reservations')))
 
+    def test_first_owner_schedule_waits_before_marker_budget_or_transport(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        publisher = Mock(side_effect=AssertionError('transport must not run'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        marker = (self.runtime.root / 'buffer-publications' /
+                  (job['social']['revision'] + '.json'))
+        waits = [
+            {'ready': False, 'reason': 'buffer_owner_priority_work'},
+            {'ready': False, 'reason': 'buffer_owner_headroom_wait',
+             'available': 7, 'required': 9},
+        ]
+        for waiting in waits:
+            with self.subTest(reason=waiting['reason']), \
+                 patch.object(self.runtime, '_buffer_initial_readiness',
+                              return_value=waiting) as readiness:
+                self.assertEqual({'status': 'waiting_dependency',
+                                  'reason': waiting['reason']},
+                                 self.runtime.publish_buffer_social(job, now=NOW))
+                readiness.assert_called_once()
+            self.assertFalse(marker.exists())
+            self.assertEqual((0, {}), tuple(
+                self.runtime.ledger.inspect_buffer_requests(period)[key]
+                for key in ('used', 'reservations')))
+        publisher.assert_not_called()
+
+    def test_first_owner_schedule_ready_enters_normal_path_once_without_claim(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        publisher = Mock(side_effect=ValueError('fixture_normal_path'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        with patch.object(self.runtime, '_buffer_initial_readiness',
+                          return_value={'ready': True}) as readiness, \
+             patch('buffer_preflight_reconciliation.claim') as claim:
+            with self.assertRaisesRegex(ValueError, 'fixture_normal_path'):
+                self.runtime.publish_buffer_social(job, now=NOW)
+        readiness.assert_called_once()
+        publisher.assert_called_once()
+        claim.assert_not_called()
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
+    def test_scheduled_owner_verification_skips_first_schedule_precheck(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        job['stage'] = 'social_scheduled'
+        job['social']['bufferSchedule'] = {
+            'nextCheckAt': (NOW + timedelta(minutes=30)).isoformat(), 'duePolls': 0}
+        self._save(job)
+        marker = (self.runtime.root / 'buffer-publications' /
+                  (job['social']['revision'] + '.json'))
+        atomic(marker, {'revision': job['social']['revision'], 'phase': 'scheduled',
+                        'pending': None, 'bufferRequests': 0,
+                        'sharedRateLimits': [], 'retryAfter': None})
+        publisher = Mock(side_effect=ValueError('fixture_scheduled_path'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        with patch.object(self.runtime, '_buffer_initial_readiness',
+                          side_effect=AssertionError('first schedule precheck must not run')):
+            with self.assertRaisesRegex(ValueError, 'fixture_scheduled_path'):
+                self.runtime.publish_buffer_social(job, now=NOW)
+        publisher.assert_called_once()
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
+    def test_non_target_dedup_marker_never_enters_legacy_recovery_or_replays(self):
+        from unittest.mock import Mock, patch
+        job, period = self._owner_not_sent_fixture()
+        marker = (self.runtime.root / 'buffer-publications' /
+                  (job['social']['revision'] + '.json'))
+        atomic(marker, {'revision': job['social']['revision'], 'phase': 'dedup',
+                        'pending': None, 'bufferRequests': 1,
+                        'sharedRateLimits': [], 'retryAfter': None})
+        publisher = Mock(side_effect=AssertionError('transport must not replay'))
+        self.runtime.buffer_publisher.schedule_or_check = publisher
+        with patch.object(self.runtime, '_buffer_initial_readiness',
+                          side_effect=AssertionError('not a first schedule')), \
+             patch('buffer_preflight_reconciliation.readiness',
+                   side_effect=AssertionError('legacy recovery is target-only')):
+            with self.assertRaisesRegex(ValueError, 'buffer_publication_requires_reconciliation'):
+                self.runtime.publish_buffer_social(job, now=NOW)
+        publisher.assert_not_called()
+        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+
     def test_owner_not_sent_graphql_one_keeps_reconciliation_hold(self):
         job, period = self._owner_not_sent_fixture(
             calls={'graphql': 1, 'oauthRefresh': 0, 'total': 1})
@@ -726,7 +808,9 @@ class BufferSocialCoreTests(unittest.TestCase):
         self.runtime.buffer_publisher.schedule_or_check = Mock(side_effect=observe)
         gate_now = NOW + timedelta(minutes=3)
         self.runtime.clock = Mock(return_value=gate_now)
-        with patch('buffer_preflight_reconciliation.readiness', return_value={
+        with patch.dict('buffer_preflight_reconciliation.TARGETS', {
+                job['id']: job['social']['revision']}), \
+             patch('buffer_preflight_reconciliation.readiness', return_value={
                 'ready': True, 'manifestSha256': 'a' * 64}) as readiness, \
              patch('buffer_preflight_reconciliation.claim') as claim, \
              patch('runtime.collect_daily_metrics', return_value={'status': 'not_due'}), \

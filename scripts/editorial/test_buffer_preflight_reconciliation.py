@@ -340,6 +340,18 @@ class ReconciliationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "owner_entrypoint_not_selected"):
                     recovery.prepare_successor(self.runtime, grant)
 
+    def test_initial_readiness_waits_for_priority_then_total_headroom(self):
+        self.assertEqual({"ready": False, "reason": "buffer_owner_priority_work"},
+                         recovery.initial_readiness(NOW))
+        with sqlite3.connect(self.governor) as db:
+            db.execute("DELETE FROM buffer_work_outbox")
+        self._status(available=8, refresh=True)
+        self.assertEqual({"ready": False, "reason": "buffer_owner_headroom_wait",
+                          "available": 8, "required": 9},
+                         recovery.initial_readiness(NOW))
+        self._status(available=9, refresh=True)
+        self.assertEqual({"ready": True}, recovery.initial_readiness(NOW))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -141,7 +141,7 @@ def _operation(job_id, revision, request_id):
     return f"camp-buffer:v1:{case}:1:dedup:preflight"
 
 
-def _owner_state(operations, now_ms):
+def _priority_rows(operations, now_ms):
     _require(GOVERNOR_DB.is_file() and not GOVERNOR_DB.is_symlink(), "owner_state")
     uri = "file:" + str(GOVERNOR_DB) + "?mode=ro"
     with sqlite3.connect(uri, uri=True) as db:
@@ -152,13 +152,49 @@ def _owner_state(operations, now_ms):
                           "WHERE (state IN ('preparing','dispatching') AND lease_until>?) "
                           "OR (state='queued' AND due_at<=? AND publish_at>?) ORDER BY due_at",
                           (now_ms, now_ms, now_ms)).fetchall()
-    for path in CLAIM_ROOT.glob("*.claim.json"):
-        _, value = _read(path)
-        _require(value.get("operationId") not in operations, "owner_claim_exists")
+    if operations:
+        for path in CLAIM_ROOT.glob("*.claim.json"):
+            _, value = _read(path)
+            _require(value.get("operationId") not in operations, "owner_claim_exists")
+    return rows
+
+
+def _owner_state(operations, now_ms):
+    rows = _priority_rows(operations, now_ms)
     _require(rows, "owner_priority_missing")
     return {"activePrioritySha256": fingerprint([list(row) for row in rows]),
             "activePriorityCount": len(rows), "operations": operations,
             "codeSha256": _code_hashes()}
+
+
+def _status_readiness(now):
+    _, status = _read(STATUS_PATH)
+    governor, auth = status.get("bufferGovernor"), (status.get("bufferGovernor") or {}).get("auth")
+    try:
+        observed = datetime.fromisoformat(status["updatedAt"].replace("Z", "+00:00"))
+        age = now.astimezone(timezone.utc) - observed
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {"ready": False, "reason": "buffer_owner_status_invalid"}
+    if not (timedelta(0) <= age <= timedelta(seconds=180)):
+        return {"ready": False, "reason": "buffer_owner_status_stale"}
+    minimum = 8 if isinstance(auth, dict) and auth.get("refreshRequired") is False else 9
+    if not (status.get("connected") is True and status.get("schedulingEnabled") is True
+            and isinstance(governor, dict) and governor.get("state") == "active"
+            and governor.get("canSpend") is True and isinstance(auth, dict)
+            and auth.get("state") == "ready" and type(governor.get("available")) is int):
+        return {"ready": False, "reason": "buffer_owner_status_unready"}
+    if governor["available"] < minimum:
+        return {"ready": False, "reason": "buffer_owner_headroom_wait",
+                "available": governor["available"], "required": minimum}
+    return {"ready": True}
+
+
+def initial_readiness(now):
+    """Read-only owner gate before a new publication marker or reservation exists."""
+    rows = _priority_rows([], int(now.timestamp() * 1000))
+    if rows:
+        return {"ready": False, "reason": "buffer_owner_priority_work"}
+    return _status_readiness(now)
 
 
 def _grant(value):
@@ -393,24 +429,9 @@ def readiness(runtime, job, now):
             raise
     else:
         return {"ready": False, "reason": "buffer_owner_priority_work"}
-    _, status = _read(STATUS_PATH)
-    governor, auth = status.get("bufferGovernor"), (status.get("bufferGovernor") or {}).get("auth")
-    try:
-        observed = datetime.fromisoformat(status["updatedAt"].replace("Z", "+00:00"))
-        age = now.astimezone(timezone.utc) - observed
-    except (AttributeError, KeyError, TypeError, ValueError):
-        return {"ready": False, "reason": "buffer_owner_status_invalid"}
-    if not (timedelta(0) <= age <= timedelta(seconds=180)):
-        return {"ready": False, "reason": "buffer_owner_status_stale"}
-    minimum = 8 if isinstance(auth, dict) and auth.get("refreshRequired") is False else 9
-    if not (status.get("connected") is True and status.get("schedulingEnabled") is True
-            and isinstance(governor, dict) and governor.get("state") == "active"
-            and governor.get("canSpend") is True and isinstance(auth, dict)
-            and auth.get("state") == "ready" and type(governor.get("available")) is int):
-        return {"ready": False, "reason": "buffer_owner_status_unready"}
-    if governor["available"] < minimum:
-        return {"ready": False, "reason": "buffer_owner_headroom_wait",
-                "available": governor["available"], "required": minimum}
+    status = _status_readiness(now)
+    if status.get("ready") is not True:
+        return status
     return {"ready": True, "manifestSha256": fingerprint(authorization)}
 
 

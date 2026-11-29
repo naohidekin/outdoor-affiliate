@@ -3217,8 +3217,15 @@ class Runtime:
             raise ValueError('current_social_owner_approval_required')
         before = self._buffer_request_snapshot(social['revision'])
         recovery = None
+        if (before.get('markerExists') is False and current.get('stage') == 'social_approved'
+                and settings.get('transport') == 'owner_oauth_v1'):
+            initial = self._buffer_initial_readiness(self.clock())
+            if initial.get('ready') is not True:
+                return {'status': 'waiting_dependency', 'reason': initial['reason']}
         if before.get('phase') == 'dedup':
-            from buffer_preflight_reconciliation import readiness
+            from buffer_preflight_reconciliation import TARGETS, readiness
+            if TARGETS.get(current.get('id')) != social.get('revision'):
+                raise ValueError('buffer_publication_requires_reconciliation')
             recovery = readiness(self, current, self.clock())
             if recovery.get('ready') is not True:
                 return {'status': 'waiting_dependency', 'reason': recovery['reason']}
@@ -3344,7 +3351,7 @@ class Runtime:
     def _buffer_request_snapshot(self, revision):
         marker = self.root / 'buffer-publications' / (revision + '.json')
         if not marker.exists():
-            return {'requestCount': 0, 'rateLimits': [], 'retryAfter': None,
+            return {'markerExists': False, 'requestCount': 0, 'rateLimits': [], 'retryAfter': None,
                     'phase': None, 'pending': None, 'jobId': None,
                     'approvalRequestId': None, 'postId': None, 'scheduleOperation': None,
                     'ownerTransportReceipts': []}
@@ -3356,7 +3363,7 @@ class Runtime:
             raise ValueError('buffer_request_budget_requires_reconciliation') from None
         if state.get('revision') != revision or type(state.get('bufferRequests', 0)) is not int:
             raise ValueError('buffer_request_budget_requires_reconciliation')
-        return {'requestCount': state.get('bufferRequests', 0),
+        return {'markerExists': True, 'requestCount': state.get('bufferRequests', 0),
                 'rateLimits': copy.deepcopy(state.get('sharedRateLimits', [])),
                 'retryAfter': state.get('retryAfter'), 'phase': state.get('phase'),
                 'pending': copy.deepcopy(state.get('pending')),
@@ -3366,6 +3373,11 @@ class Runtime:
                 'scheduleOperation': state.get('scheduleOperation'),
                 'ownerTransportReceipts': copy.deepcopy(state.get('ownerTransportReceipts', [])),
                 'revision': revision, 'result': copy.deepcopy(state.get('result'))}
+
+    @staticmethod
+    def _buffer_initial_readiness(now):
+        from buffer_preflight_reconciliation import initial_readiness
+        return initial_readiness(now)
 
     def _owner_not_sent_zero_graphql(self, before, after, caught, current):
         from buffer_owner_oauth_client import (BufferOwnerOAuthClient, BufferOwnerOAuthError,
