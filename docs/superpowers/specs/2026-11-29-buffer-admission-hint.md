@@ -16,4 +16,18 @@ A valid Root `wait` response and an `active/collecting` ticket are explicit loca
 
 This Main hook registers normal initial work, the lawful elapsed pre-post deferral described below, and the separately authorized exact-two recovery. It does not broaden unknown, effect-bearing, or other recovery states. Due tickets additionally bind the current job, approval request and Buffer post ID. Immediate cleanup for unrelated held/stopped work is outside the existing execution path and remains TTL-based.
 
+The optional initial read consolidation follows Root's
+`docs/initial-snapshot-contract-v1.md`. It is disabled unless the Buffer config
+explicitly selects it, the fixed owner entrypoint and every reviewed transitive
+source leaf match their byte pins, and the current case receives an
+`active/ok` admission result. Missing capability is a pre-marker wait, never a
+fallback to a legacy marker or a request to the old owner CLI. Existing markers
+remain on their recorded legacy path. A new-mode marker records
+`initialReadMode: initial_snapshot_v1` before ordinal one; only a contiguous
+same-mode deferred prefix may continue. Its initial channel, pending and history
+views come from one call. Post-create and post-schedule pending readback remains
+fresh and cannot consume the initial snapshot. Root's later `main-ready.json`
+validates the four deployed Main files but is not used as a circular bootstrap
+source proof by Main.
+
 An elapsed positive-ordinal deferral with no post, pending effect, or schedule operation is already-started initial work. Under the final Root contract it may refresh the same advisory `initial_schedule / 8` ticket after strict read-only history validation, but it never gains finite-resume authority. It uses the ordinary local-budget admission check and must still pass the same current initial Root headroom gate; when admission is armed it also retains the same-Runtime fresh-status boundary. `active/collecting`, advisory refusal/failure, or a wait at either gate creates no Buffer reservation, ordinal, claim, or provider call. Unknown effects and the finite exact-two recovery remain unchanged.

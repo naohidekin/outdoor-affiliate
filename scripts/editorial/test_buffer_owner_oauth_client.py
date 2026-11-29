@@ -128,6 +128,12 @@ def channel_value():
     }
 
 
+def initial_snapshot_value(*, pending=None, history=None):
+    return {"channel": channel_value(),
+            "pendingPosts": [] if pending is None else pending,
+            "historyPosts": [] if history is None else history}
+
+
 def create_value():
     asset = {
         "image": {
@@ -163,6 +169,90 @@ class BufferOwnerOAuthClientTests(unittest.TestCase):
         client = BufferOwnerOAuthClient()
         client.set_call_context(copy.deepcopy(context or CONTEXT))
         return client
+
+    @patch("buffer_owner_oauth_client.subprocess.run")
+    def test_initial_snapshot_uses_one_exact_owner_call_and_strict_value(self, run):
+        value = initial_snapshot_value(
+            pending=[post_value("same", "draft")],
+            history=[post_value("same", "draft")])
+        run.return_value = completed(success("initial_snapshot", value))
+        client = self.client()
+
+        with patch.object(BufferOwnerOAuthClient, "initial_snapshot_capability",
+                          return_value=True):
+            result = client.initial_snapshot(
+                ORGANIZATION_ID, CHANNEL_ID,
+                "2026-10-30T00:00:00Z", "2026-11-30T00:00:00Z")
+
+        self.assertEqual(value, result)
+        self.assertEqual(1, run.call_count)
+        request = json.loads(run.call_args.kwargs["input"])
+        self.assertEqual("initial_snapshot", request["method"])
+        self.assertEqual([ORGANIZATION_ID, CHANNEL_ID,
+                          "2026-10-30T00:00:00Z", "2026-11-30T00:00:00Z"],
+                         request["args"])
+
+    @patch("buffer_owner_oauth_client.subprocess.run")
+    def test_initial_snapshot_rejects_conflicting_overlap_without_fallback(self, run):
+        pending = post_value("same", "draft")
+        history = dict(post_value("same", "draft"), text="different")
+        run.return_value = completed(success(
+            "initial_snapshot", initial_snapshot_value(
+                pending=[pending], history=[history])))
+
+        with patch.object(BufferOwnerOAuthClient, "initial_snapshot_capability",
+                          return_value=True), self.assertRaises(BufferOwnerOAuthError):
+            self.client().initial_snapshot(
+                ORGANIZATION_ID, CHANNEL_ID,
+                "2026-10-30T00:00:00Z", "2026-11-30T00:00:00Z")
+
+        self.assertEqual(1, run.call_count)
+
+    @patch("buffer_owner_oauth_client.subprocess.run")
+    def test_initial_snapshot_disabled_never_invokes_old_entrypoint(self, run):
+        with self.assertRaises(BufferOwnerOAuthError):
+            self.client().initial_snapshot(
+                ORGANIZATION_ID, CHANNEL_ID,
+                "2026-10-30T00:00:00Z", "2026-11-30T00:00:00Z")
+        run.assert_not_called()
+
+    def test_initial_snapshot_capability_requires_fixed_reviewed_source_bytes(self):
+        import buffer_owner_oauth_client as owner
+        self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
+        with tempfile.TemporaryDirectory() as temporary:
+            owner_home = Path(temporary)
+            root = owner_home / "x-auto-poster"
+            root.mkdir()
+            entrypoint = root / "execute.mjs"
+            dependency = root / "runtime.mjs"
+            entrypoint.write_bytes(b"entrypoint")
+            dependency.write_bytes(b"dependency")
+            for path in (entrypoint, dependency):
+                path.chmod(0o600)
+            paths = {"entrypoint": entrypoint, "contract": dependency}
+            hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest()
+                      for name, path in paths.items()}
+            with patch.object(owner, "ENTRYPOINT", str(entrypoint)), \
+                    patch.object(owner, "OWNER_HOME", str(owner_home)), \
+                    patch.object(owner, "INITIAL_SNAPSHOT_CONTRACT_SHA256",
+                                 hashes["contract"]), \
+                    patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT", entrypoint), \
+                    patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS", paths), \
+                    patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256", hashes):
+                self.assertTrue(BufferOwnerOAuthClient.initial_snapshot_capability())
+                dependency.write_bytes(b"changed")
+                self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
+
+    def test_initial_snapshot_capability_malformed_review_config_fails_closed(self):
+        import buffer_owner_oauth_client as owner
+        with patch.object(owner, "ENTRYPOINT", "/fixed"), \
+                patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT", Path("/fixed")), \
+                patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS",
+                             {"entrypoint": "not-path", "contract": "still-not-path"}), \
+                patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256",
+                             {"entrypoint": "a" * 64,
+                              "contract": owner.INITIAL_SNAPSHOT_CONTRACT_SHA256}):
+            self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
 
     @patch("buffer_owner_oauth_client.subprocess.run")
     def test_real_publisher_buffer_call_persists_context_before_fixed_cli(self, run):

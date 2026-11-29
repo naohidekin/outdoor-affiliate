@@ -147,12 +147,29 @@ class BufferPublisher:
                      'buffer_schedule_marker_required')
             if not marker.exists():
                 require_approved_social_review(job, self.config['slack']['user_id'], self.config.get('repo'))
+                enabled = self.settings.get('initialSnapshotEnabled', False)
+                _require(type(enabled) is bool, 'buffer_initial_snapshot_configuration_invalid')
+                if enabled:
+                    _require(guarded, 'buffer_initial_snapshot_configuration_invalid')
+                    capability = getattr(self.client, 'initial_snapshot_capability', None)
+                    _require(callable(capability) and capability() is True,
+                             'buffer_initial_snapshot_capability_wait')
             call_identity = None
             if callable(getattr(self.client, 'set_call_context', None)):
                 approval = (job.get('social') or {}).get('approval') or {}
                 call_identity = {'jobId': job.get('id'),
                                  'approvalRequestId': approval.get('request_id')}
             state, existed = self._state(marker, revision, proposal, binding, call_identity)
+            initial_read_mode = state.get('initialReadMode')
+            _require(initial_read_mode in (None, 'initial_snapshot_v1'),
+                     'buffer_initial_read_mode_invalid')
+            if initial_read_mode == 'initial_snapshot_v1':
+                capability = getattr(self.client, 'initial_snapshot_capability', None)
+                _require(callable(capability) and capability() is True,
+                         'buffer_initial_snapshot_capability_wait')
+                if (self._is_owner_transport()
+                        and state.get('phase') in ('dedup', 'deferred')):
+                    self._validate_initial_snapshot_prefix(state)
             if job['stage'] == 'social_scheduled':
                 _require(state.get('phase') in ('scheduled', 'unverified', 'verified')
                          and isinstance(state.get('postId'), str) and state['postId']
@@ -191,8 +208,26 @@ class BufferPublisher:
             if due_for_poll and now >= due_for_poll:
                 self._reserve_due_attempt(marker, state, now)
             initial_pending_posts = []
+            initial_history_posts = None
             channel = None
-            if self._preflight_due(state, now) or guarded and needs_schedule:
+            if guarded and needs_schedule and initial_read_mode == 'initial_snapshot_v1':
+                lookback = self.settings.get('dedupLookbackDays', 30)
+                _require(isinstance(lookback, int) and 1 <= lookback <= 90,
+                         'buffer_dedup_policy_invalid')
+                snapshot = self._buffer_call(
+                    marker, state, 'initial_snapshot', binding['organizationId'],
+                    binding['channelId'], _iso(now - timedelta(days=lookback)),
+                    _iso(now + timedelta(days=1)))
+                _require(isinstance(snapshot, dict)
+                         and set(snapshot) == {'channel', 'pendingPosts', 'historyPosts'},
+                         'buffer_initial_snapshot_invalid')
+                channel = snapshot['channel']
+                initial_pending_posts = snapshot['pendingPosts']
+                initial_history_posts = snapshot['historyPosts']
+                self._check_channel(channel, binding)
+                state['preflightAt'] = now.isoformat()
+                _atomic(marker, state)
+            elif self._preflight_due(state, now) or guarded and needs_schedule:
                 channel = self._buffer_call(marker, state, 'preflight', binding['organizationId'],
                                             binding['channelId'])
                 self._check_channel(channel, binding)
@@ -210,7 +245,11 @@ class BufferPublisher:
                     count, observed, occupied = self._day_roots(
                         marker, state, binding, now.astimezone(JST).date(),
                         effective_now(), exclude_id=state.get('postId'), fence=fence,
-                        pending_snapshot=initial_pending_posts)
+                        pending_snapshot=(None if initial_read_mode == 'initial_snapshot_v1'
+                                          else initial_pending_posts),
+                        provided_pending=(initial_pending_posts
+                                          if initial_read_mode == 'initial_snapshot_v1'
+                                          else None))
                 except Exception:
                     return self._terminal_hold(marker, state, 'buffer_daily_capacity_unverified')
                 if count >= 3:
@@ -232,11 +271,15 @@ class BufferPublisher:
                 # path still reads history and takes a fresh post-write snapshot.
                 if any(self._duplicate(post, proposal) for post in initial_pending_posts):
                     return self._terminal_hold(marker, state, 'buffer_duplicate_post_hold')
-                lookback = self.settings.get('dedupLookbackDays', 30)
-                _require(isinstance(lookback, int) and 1 <= lookback <= 90, 'buffer_dedup_policy_invalid')
-                posts = self._buffer_call(marker, state, 'posts', binding['organizationId'],
-                                          binding['channelId'], _iso(now - timedelta(days=lookback)),
-                                          _iso(now + timedelta(days=1)))
+                if initial_history_posts is None:
+                    lookback = self.settings.get('dedupLookbackDays', 30)
+                    _require(isinstance(lookback, int) and 1 <= lookback <= 90,
+                             'buffer_dedup_policy_invalid')
+                    posts = self._buffer_call(marker, state, 'posts', binding['organizationId'],
+                                              binding['channelId'], _iso(now - timedelta(days=lookback)),
+                                              _iso(now + timedelta(days=1)))
+                else:
+                    posts = initial_history_posts
                 if any(self._duplicate(post, proposal) for post in posts):
                     return self._terminal_hold(marker, state, 'buffer_duplicate_post_hold')
                 if not self._mutation_quota_ready():
@@ -396,7 +439,8 @@ class BufferPublisher:
             for item in self.client.rate_limits))
 
     def _day_roots(self, marker, state, binding, day, now, *, exclude_id=None,
-                   fence=None, known_post=None, pending_snapshot=None):
+                   fence=None, known_post=None, pending_snapshot=None,
+                   provided_pending=None):
         today = now.astimezone(JST).date()
         _require(day >= today, 'buffer_capacity_day_past')
         start = datetime.combine(day, datetime.min.time(), tzinfo=JST)
@@ -426,7 +470,9 @@ class BufferPublisher:
                 _require(native_start <= created < cutoff, 'buffer_native_day_invalid')
                 ids.add(item['id'])
                 observed.append(created)
-        posts = self._buffer_call(marker, state, 'pending_posts', binding['organizationId'], binding['channelId'])
+        posts = (copy.deepcopy(provided_pending) if provided_pending is not None else
+                 self._buffer_call(marker, state, 'pending_posts',
+                                   binding['organizationId'], binding['channelId']))
         _require(isinstance(posts, list) and len(posts) <= 100, 'buffer_pending_posts_invalid')
         reservations, ids = 0, set()
         for post in posts:
@@ -673,6 +719,10 @@ class BufferPublisher:
         state['nextCheckAt'] = None
         state['bufferRequests'] = 0
         state['sharedRateLimits'] = []
+        enabled = self.settings.get('initialSnapshotEnabled', False)
+        _require(type(enabled) is bool, 'buffer_initial_snapshot_configuration_invalid')
+        if enabled:
+            state['initialReadMode'] = 'initial_snapshot_v1'
         _atomic(marker, state)
         return state, False
 
@@ -682,6 +732,28 @@ class BufferPublisher:
         _require(isinstance(floor, int) and 1 <= floor <= 100, 'buffer_mutation_floor_invalid')
         return (isinstance(limits, list) and {item.get('window') for item in limits} ==
                 {900, 86400, 2592000} and all(item.get('remaining', 0) > floor for item in limits))
+
+    @staticmethod
+    def _validate_initial_snapshot_prefix(state):
+        rows = state.get('ownerTransportReceipts', [])
+        phase = state.get('phase')
+        valid_state = (state.get('initialReadMode') == 'initial_snapshot_v1'
+                       and phase in ('dedup', 'deferred')
+                       and state.get('postId') is None and state.get('pending') is None
+                       and state.get('dueAt') is None
+                       and state.get('scheduleOperation') is None
+                       and state.get('scheduleAttempt', 1) == 1
+                       and isinstance(rows, list)
+                       and (not rows if phase == 'dedup' else 1 <= len(rows) <= 4))
+        valid_rows = (valid_state
+                      and [row.get('ordinal') for row in rows]
+                      == list(range(1, len(rows) + 1))
+                      and all(row.get('method') == 'initial_snapshot'
+                              and row.get('outcome') == 'success'
+                              and row.get('errorCode') is None
+                              and row.get('phase') == ('dedup' if index == 0 else 'deferred')
+                              for index, row in enumerate(rows)))
+        _require(valid_rows, 'buffer_initial_snapshot_prefix_invalid')
 
     def _validate_owner_transport_receipt(self, value, context, method, *, required):
         case_sha = fingerprint([context['jobId'], context['revision'], context['approvalRequestId']])
@@ -706,7 +778,8 @@ class BufferPublisher:
     def _save_owner_transport_receipt(self, state, entry=None):
         rows = state.setdefault('ownerTransportReceipts', [])
         fields = {'ordinal', 'phase', 'method', 'outcome', 'errorCode', 'receipt'}
-        methods = {'preflight', 'posts', 'pending_posts', 'post', 'create_post', 'edit_post'}
+        methods = {'preflight', 'posts', 'pending_posts', 'initial_snapshot',
+                   'post', 'create_post', 'edit_post'}
         outcomes = {'success', 'not_sent', 'refused', 'unknown', 'already_attempted'}
         def valid_row(row):
             receipt = row.get('receipt') if isinstance(row, dict) else None

@@ -3232,6 +3232,24 @@ class Runtime:
             return {'status': 'waiting_dependency', 'reason': refresh['reason']}
         first_schedule = (before.get('markerExists') is False
                           and current.get('stage') == 'social_approved')
+        snapshot_opt_in = settings.get('initialSnapshotEnabled', False)
+        if type(snapshot_opt_in) is not bool:
+            raise ValueError('buffer_initial_snapshot_configuration_invalid')
+        snapshot_mode = (first_schedule and snapshot_opt_in
+                         or before.get('initialReadMode') == 'initial_snapshot_v1')
+        if snapshot_mode:
+            if (not isinstance(admission, dict)
+                    or admission.get('accepted') is not True
+                    or admission.get('wait') is True):
+                return {'status': 'waiting_dependency',
+                        'reason': 'buffer_initial_snapshot_capability_wait'}
+            if self.buffer_publisher is None:
+                self._buffer_social_publisher()
+            capability = getattr(self.buffer_publisher.client,
+                                 'initial_snapshot_capability', None)
+            if not callable(capability) or capability() is not True:
+                return {'status': 'waiting_dependency',
+                        'reason': 'buffer_initial_snapshot_capability_wait'}
         if ((first_schedule or initial_continuation)
                 and settings.get('transport') == 'owner_oauth_v1'):
             initial = self._buffer_initial_readiness(self.clock())
@@ -3515,6 +3533,7 @@ class Runtime:
                     'phase': None, 'preflightAt': None, 'nextCheckAt': None, 'polls': None,
                     'pending': None, 'jobId': None,
                     'approvalRequestId': None, 'postId': None, 'scheduleOperation': None,
+                    'initialReadMode': None,
                     'ownerTransportReceipts': []}
         if marker.is_symlink() or marker.stat().st_mode & 0o777 != 0o600:
             raise ValueError('buffer_request_budget_requires_reconciliation')
@@ -3523,6 +3542,9 @@ class Runtime:
         except (OSError, ValueError):
             raise ValueError('buffer_request_budget_requires_reconciliation') from None
         if state.get('revision') != revision or type(state.get('bufferRequests', 0)) is not int:
+            raise ValueError('buffer_request_budget_requires_reconciliation')
+        initial_read_mode = state.get('initialReadMode')
+        if initial_read_mode not in (None, 'initial_snapshot_v1'):
             raise ValueError('buffer_request_budget_requires_reconciliation')
         return {'markerExists': True, 'requestCount': state.get('bufferRequests', 0),
                 'rateLimits': copy.deepcopy(state.get('sharedRateLimits', [])),
@@ -3534,6 +3556,7 @@ class Runtime:
                 'approvalRequestId': state.get('approvalRequestId'),
                 'postId': state.get('postId'),
                 'scheduleOperation': state.get('scheduleOperation'),
+                'initialReadMode': initial_read_mode,
                 'ownerTransportReceipts': copy.deepcopy(state.get('ownerTransportReceipts', [])),
                 'revision': revision, 'result': copy.deepcopy(state.get('result'))}
 
@@ -3622,7 +3645,8 @@ class Runtime:
         for row in new_rows:
             if (not isinstance(row, dict) or row.get('outcome') != 'not_sent'
                     or row.get('errorCode') != caught.code
-                    or row.get('method') not in ('preflight', 'posts', 'pending_posts', 'post')
+                    or row.get('method') not in (
+                        'preflight', 'posts', 'pending_posts', 'initial_snapshot', 'post')
                     or not isinstance(row.get('phase'), str)):
                 return False
             context = {**identity, 'ordinal': row['ordinal'], 'phase': row['phase']}

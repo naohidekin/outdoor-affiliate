@@ -218,6 +218,43 @@ class BufferSocialCoreTests(unittest.TestCase):
                          self.runtime.publish_buffer_social(job, now=NOW))
         self.assertIsNone(self.runtime.buffer_admission_client)
 
+    def test_snapshot_opt_in_waits_before_marker_when_admission_is_not_active(self):
+        job = self._approved_buffer_job()
+        self.config['buffer']['initialSnapshotEnabled'] = True
+        hint = AdmissionFake(upsert=False)
+        self.runtime.buffer_admission_client = hint
+        self.runtime.buffer_publisher = unittest.mock.Mock(
+            schedule_or_check=unittest.mock.Mock(
+                side_effect=AssertionError('no Buffer call')))
+        before = self.runtime.ledger.inspect_buffer_requests(
+            self.runtime.ledger.production_schedule.period_key(NOW))
+
+        result = self.runtime.publish_buffer_social(job, now=NOW)
+
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_initial_snapshot_capability_wait'}, result)
+        self.assertEqual(1, len(hint.upserts))
+        self.runtime.buffer_publisher.schedule_or_check.assert_not_called()
+        self.assertFalse((self.runtime.root / 'buffer-publications' /
+                          (job['social']['revision'] + '.json')).exists())
+        self.assertEqual(before, self.runtime.ledger.inspect_buffer_requests(
+            self.runtime.ledger.production_schedule.period_key(NOW)))
+
+    def test_snapshot_opt_in_active_ticket_still_requires_source_capability(self):
+        job = self._approved_buffer_job()
+        self.config['buffer']['initialSnapshotEnabled'] = True
+        self.runtime.buffer_admission_client = AdmissionFake(upsert=True)
+        client = unittest.mock.Mock()
+        client.initial_snapshot_capability.return_value = False
+        self.runtime.buffer_publisher = unittest.mock.Mock(client=client)
+
+        result = self.runtime.publish_buffer_social(job, now=NOW)
+
+        self.assertEqual('buffer_initial_snapshot_capability_wait', result['reason'])
+        self.runtime.buffer_publisher.schedule_or_check.assert_not_called()
+        self.assertFalse((self.runtime.root / 'buffer-publications' /
+                          (job['social']['revision'] + '.json')).exists())
+
     def test_admission_upsert_precedes_headroom_without_marker_budget_or_transport(self):
         job = self._approved_buffer_job()
         hint = AdmissionFake()

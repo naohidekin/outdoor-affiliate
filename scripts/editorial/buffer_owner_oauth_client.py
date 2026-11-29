@@ -1,8 +1,9 @@
-"""Fixed owner OAuth transport implementing the six-method BufferAPI surface."""
+"""Fixed owner OAuth transport plus one separately armed initial snapshot read."""
 import copy
 from datetime import datetime
 import hashlib
 import json
+from pathlib import Path
 import re
 import subprocess
 
@@ -39,6 +40,15 @@ _OWNER_ERRORS = {
     "buffer_runtime_unavailable": "not_sent",
     "buffer_transport_unknown": "unknown",
 }
+
+# Armed only after the fixed Root initial-snapshot release and all transitive
+# source leaves receive an independent byte review. Partial configuration is
+# unavailable and never falls back to sending the new method to the old CLI.
+REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT = None
+REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS = None
+REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256 = None
+INITIAL_SNAPSHOT_CONTRACT_SHA256 = (
+    "e8e92abdbc25ce191c51e0ebe752bd0ae861ddacd753709fcb2d1bcf9fb8f842")
 
 
 class BufferOwnerOAuthError(ValueError):
@@ -82,7 +92,7 @@ class BufferOwnerOAuthClient:
     """One context, one fixed owner CLI invocation, and never an automatic retry.
 
     The caller must persist its marker ordinal, then call ``set_call_context``
-    immediately before each of the six Buffer-compatible methods.
+    immediately before every Buffer-compatible method.
     """
 
     def __init__(self):
@@ -93,6 +103,47 @@ class BufferOwnerOAuthClient:
         self.last_error_code = None
         self._context = None
         self._used_contexts = set()
+
+    @classmethod
+    def initial_snapshot_capability(cls):
+        entrypoint = REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT
+        paths = REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS
+        hashes = REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256
+        if entrypoint is None and paths is None and hashes is None:
+            return False
+        if (not isinstance(entrypoint, Path) or not entrypoint.is_absolute()
+                or not isinstance(paths, dict) or len(paths) < 2
+                or not isinstance(hashes, dict) or set(paths) != set(hashes)
+                or not {"entrypoint", "contract"}.issubset(paths)
+                or hashes.get("contract") != INITIAL_SNAPSHOT_CONTRACT_SHA256
+                or any(not isinstance(name, str) or not isinstance(path, Path)
+                       for name, path in paths.items())
+                or str(entrypoint) != ENTRYPOINT):
+            return False
+        try:
+            from buffer_admission_client import _reviewed_bytes
+            resolved_entrypoint = entrypoint.resolve(strict=True)
+            resolved = {name: path.resolve(strict=True) for name, path in paths.items()}
+            owner_root = (Path(OWNER_HOME) / "x-auto-poster").resolve(strict=False)
+            if (len(set(resolved.values())) != len(paths)
+                    or sum(path == resolved_entrypoint for path in resolved.values()) != 1
+                    or not all(path.is_relative_to(owner_root) for path in resolved.values())):
+                return False
+            for name, path in paths.items():
+                if (not isinstance(name, str)
+                        or re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", name) is None
+                        or not isinstance(path, Path) or not path.is_absolute()
+                        or not isinstance(hashes[name], str)
+                        or re.fullmatch(r"[a-f0-9]{64}", hashes[name]) is None
+                        or path.is_symlink()):
+                    return False
+                raw = _reviewed_bytes(
+                    path, entrypoint=resolved[name] == resolved_entrypoint)
+                if hashlib.sha256(raw).hexdigest() != hashes[name]:
+                    return False
+        except (OSError, RuntimeError, ValueError):
+            return False
+        return True
 
     def set_call_context(self, context):
         _require(self._context is None, "context_pending")
@@ -124,6 +175,14 @@ class BufferOwnerOAuthClient:
     def pending_posts(self, organization_id, channel_id):
         return self._call("pending_posts", [organization_id, channel_id])
 
+    def initial_snapshot(self, organization_id, channel_id, start, end):
+        _require(self.initial_snapshot_capability(), "initial_snapshot_capability")
+        start_at, end_at = _aware_utc(start), _aware_utc(end)
+        _require((end_at - start_at).total_seconds() == 31 * 86400,
+                 "initial_snapshot_window")
+        return self._call("initial_snapshot",
+                          [organization_id, channel_id, start, end])
+
     def post(self, post_id):
         _require(_safe_text(post_id, 128) and re.fullmatch(r"[A-Za-z0-9_-]+", post_id), "post_id")
         return self._call("post", [post_id])
@@ -137,7 +196,8 @@ class BufferOwnerOAuthClient:
         return self._call("edit_post", [copy.deepcopy(value)])
 
     def _call(self, method, args):
-        _require(method in {"preflight", "posts", "pending_posts", "post", "create_post", "edit_post"},
+        _require(method in {"preflight", "posts", "pending_posts", "initial_snapshot",
+                            "post", "create_post", "edit_post"},
                  "method")
         context = self._context
         _require(isinstance(context, dict) and set(context) == _CONTEXT_FIELDS, "context_missing")
@@ -275,7 +335,7 @@ class BufferOwnerOAuthClient:
         _require(isinstance(args, list), "args")
         if method in {"preflight", "pending_posts"}:
             _require(args == [ORGANIZATION_ID, CHANNEL_ID], "scope")
-        elif method == "posts":
+        elif method in {"posts", "initial_snapshot"}:
             _require(len(args) == 4 and args[:2] == [ORGANIZATION_ID, CHANNEL_ID], "scope")
         elif method == "post":
             _require(len(args) == 1, "args")
@@ -284,24 +344,48 @@ class BufferOwnerOAuthClient:
 
     def _validate_value(self, method, value, args):
         if method == "preflight":
-            allowed = {"id", "organizationId", "name", "service", "serviceId", "isDisconnected",
-                       "isLocked", "isQueuePaused", "timezone", "postingSchedule", "linkShortening"}
-            _require(isinstance(value, dict) and set(value) <= allowed
-                     and value.get("id") == CHANNEL_ID and value.get("organizationId") == ORGANIZATION_ID
-                     and value.get("service") == "twitter" and value.get("serviceId") == SERVICE_ID,
-                     "preflight_value")
-            return copy.deepcopy(value)
+            return self._validate_channel(value)
+        if method == "initial_snapshot":
+            _require(isinstance(value, dict)
+                     and set(value) == {"channel", "pendingPosts", "historyPosts"},
+                     "initial_snapshot_value")
+            channel = self._validate_channel(value["channel"], exact=True)
+            pending = self._validate_posts(
+                value["pendingPosts"], {"draft", "scheduled", "sending"})
+            history = self._validate_posts(value["historyPosts"], _POST_STATUSES)
+            pending_by_id = {item["id"]: item for item in pending}
+            history_by_id = {item["id"]: item for item in history}
+            _require(all(pending_by_id[key] == history_by_id[key]
+                         for key in pending_by_id.keys() & history_by_id.keys()),
+                     "initial_snapshot_overlap")
+            return {"channel": channel, "pendingPosts": pending,
+                    "historyPosts": history}
         if method in {"posts", "pending_posts"}:
             allowed_status = _POST_STATUSES if method == "posts" else {"draft", "scheduled", "sending"}
-            _require(isinstance(value, list) and len(value) <= 100, "posts_value")
-            result = [self._validate_post(item, allowed_status) for item in value]
-            _require(len({item["id"] for item in result}) == len(result), "posts_value")
-            return result
+            return self._validate_posts(value, allowed_status)
         result = self._validate_post(value, _POST_STATUSES)
         if method == "post":
             _require(result["id"] == args[0], "post_value")
         elif method == "edit_post":
             _require(result["id"] == args[0]["id"], "post_value")
+        return result
+
+    @staticmethod
+    def _validate_channel(value, *, exact=False):
+        allowed = {"id", "organizationId", "name", "service", "serviceId", "isDisconnected",
+                   "isLocked", "isQueuePaused", "timezone", "postingSchedule", "linkShortening"}
+        _require(isinstance(value, dict)
+                 and (set(value) == allowed if exact else set(value) <= allowed)
+                 and value.get("id") == CHANNEL_ID and value.get("organizationId") == ORGANIZATION_ID
+                 and value.get("service") == "twitter" and value.get("serviceId") == SERVICE_ID,
+                 "preflight_value")
+        return copy.deepcopy(value)
+
+    @classmethod
+    def _validate_posts(cls, value, statuses):
+        _require(isinstance(value, list) and len(value) <= 100, "posts_value")
+        result = [cls._validate_post(item, statuses) for item in value]
+        _require(len({item["id"] for item in result}) == len(result), "posts_value")
         return result
 
     @staticmethod

@@ -122,6 +122,24 @@ class BufferFake:
         return self._post()
 
 
+class InitialSnapshotBufferFake(BufferFake):
+    def initial_snapshot_capability(self):
+        return True
+
+    def initial_snapshot(self, organization_id, channel_id, start, end):
+        self.calls.append(('initial_snapshot',
+                           (organization_id, channel_id, start, end)))
+        channel = {
+            'id': CHANNEL, 'organizationId': ORG, 'service': 'twitter',
+            'serviceId': ACCOUNT, 'isDisconnected': False, 'isLocked': False,
+            'isQueuePaused': False, 'linkShortening': {'isEnabled': False},
+            'timezone': 'Asia/Tokyo', 'postingSchedule': [
+                {'day': day, 'paused': False, 'times': ['08:07', '12:17', '19:17']}
+                for day in ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')]}
+        return {'channel': channel, 'pendingPosts': [],
+                'historyPosts': copy.deepcopy(self.posts_result)}
+
+
 class ContextBufferFake(BufferFake):
     def __init__(self, job, marker):
         super().__init__(job)
@@ -528,6 +546,96 @@ class BufferPublisherTests(unittest.TestCase):
         self.assertEqual(2, actions.count('pending_posts'))
         self.assertEqual(1, actions.count('create_post'))
         self.assertEqual(1, actions.count('edit_post'))
+
+    def test_opt_in_new_marker_uses_one_initial_snapshot_and_fresh_postwrite_pending(self):
+        self.config['buffer']['initialSnapshotEnabled'] = True
+        client = InitialSnapshotBufferFake(self.job)
+        publisher = BufferPublisher(self.config, {}, client=client,
+                                    fetcher=self.fetcher, x_client=XFake())
+        self.buffer = client
+        self.publisher = publisher
+        self._guarded_pending([])
+
+        result = self.schedule()
+
+        self.assertEqual('scheduled', result['status'])
+        actions = [action for action, _ in client.calls]
+        self.assertEqual(1, actions.count('initial_snapshot'))
+        self.assertNotIn('preflight', actions)
+        self.assertNotIn('posts', actions)
+        self.assertEqual(1, actions.count('pending_posts'))
+        self.assertEqual('initial_snapshot_v1',
+                         json.loads(self.marker().read_text())['initialReadMode'])
+
+    def test_opt_in_does_not_upgrade_existing_legacy_marker(self):
+        marker = self.marker()
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        proposal = self.job['social']['proposal']
+        binding = {'organizationId': ORG, 'channelId': CHANNEL, 'xAccountId': ACCOUNT}
+        self.publisher._state(marker, self.job['social']['revision'], proposal, binding)
+        self.config['buffer']['initialSnapshotEnabled'] = True
+        client = InitialSnapshotBufferFake(self.job)
+        self.publisher.client = client
+
+        self.schedule()
+
+        actions = [action for action, _ in client.calls]
+        self.assertIn('preflight', actions)
+        self.assertIn('posts', actions)
+        self.assertNotIn('initial_snapshot', actions)
+        self.assertNotIn('initialReadMode', json.loads(marker.read_text()))
+
+    def test_snapshot_deferred_prefix_rejects_mixed_read_methods(self):
+        state = {'initialReadMode': 'initial_snapshot_v1', 'phase': 'deferred',
+                 'postId': None, 'pending': None, 'dueAt': None,
+                 'scheduleOperation': None, 'scheduleAttempt': 1,
+                 'ownerTransportReceipts': [
+                     {'ordinal': 1, 'phase': 'dedup', 'method': 'preflight',
+                      'outcome': 'success', 'errorCode': None, 'receipt': {}}]}
+
+        with self.assertRaisesRegex(ValueError,
+                                    'buffer_initial_snapshot_prefix_invalid'):
+            self.publisher._validate_initial_snapshot_prefix(state)
+
+    def test_snapshot_mode_deferred_continues_with_fresh_snapshot_only(self):
+        from social_publisher import _atomic
+        self.config['buffer']['initialSnapshotEnabled'] = True
+        client = InitialSnapshotBufferFake(self.job)
+        self.buffer = client
+        self.publisher = BufferPublisher(self.config, {}, client=client,
+                                         fetcher=self.fetcher, x_client=XFake())
+        self._guarded_pending([])
+        marker = self.marker()
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        binding = {'organizationId': ORG, 'channelId': CHANNEL, 'xAccountId': ACCOUNT}
+        state, _ = self.publisher._state(
+            marker, self.job['social']['revision'], self.job['social']['proposal'], binding)
+        self.publisher._defer(
+            marker, state, 'buffer_daily_guard_budget_hold',
+            next_eligible=datetime(2026, 11, 16, 1, 0, tzinfo=JST))
+
+        result = self.schedule()
+
+        self.assertEqual('scheduled', result['status'])
+        actions = [action for action, _ in client.calls]
+        self.assertEqual(1, actions.count('initial_snapshot'))
+        self.assertNotIn('preflight', actions)
+        self.assertNotIn('posts', actions)
+
+    def test_unknown_initial_read_mode_holds_before_buffer_call(self):
+        from social_publisher import _atomic
+        marker = self.marker()
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        binding = {'organizationId': ORG, 'channelId': CHANNEL, 'xAccountId': ACCOUNT}
+        state, _ = self.publisher._state(
+            marker, self.job['social']['revision'], self.job['social']['proposal'], binding)
+        state['initialReadMode'] = 'foreign-mode'
+        _atomic(marker, state)
+
+        with self.assertRaisesRegex(ValueError, 'buffer_initial_read_mode_invalid'):
+            self.schedule()
+
+        self.assertEqual([], self.buffer.calls)
 
     def test_guarded_invalid_pending_snapshot_holds_before_history_or_mutation(self):
         invalid = self.buffer._post('draft')
