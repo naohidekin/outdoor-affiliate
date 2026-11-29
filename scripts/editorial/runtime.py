@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -3571,11 +3572,11 @@ class Runtime:
             'rootSemantic': semantic,
         }
         binding_sha = fingerprint(binding)
-        folder = self.root / 'buffer-admission-metadata' / case_sha
+        folder = self._buffer_admission_metadata_folder(case_sha)
         pointer = folder / 'current.json'
         result = {'call': True, 'caseSha256': case_sha,
                   'bindingSha256': binding_sha, 'folder': folder}
-        if not pointer.exists():
+        if not pointer.exists() and not pointer.is_symlink():
             return result
         raw, current = recovery._read(pointer)
         fields = {'schemaVersion', 'kind', 'caseSha256', 'bindingSha256',
@@ -3587,10 +3588,13 @@ class Runtime:
                 or current.get('caseSha256') != case_sha
                 or not isinstance(current.get('bindingSha256'), str)
                 or not isinstance(current.get('receiptPath'), str)
-                or not isinstance(current.get('receiptSha256'), str)):
+                or not isinstance(current.get('receiptSha256'), str)
+                or re.fullmatch(r'[a-f0-9]{64}', current['receiptSha256']) is None):
             raise ValueError('buffer_admission_metadata_invalid')
         receipt_path = Path(current['receiptPath'])
-        if receipt_path.parent != folder:
+        expected_receipt_path = folder / (
+            'attempt-' + current['receiptSha256'] + '.json')
+        if receipt_path != expected_receipt_path:
             raise ValueError('buffer_admission_metadata_invalid')
         receipt_raw = recovery._bytes(receipt_path)
         if hashlib.sha256(receipt_raw).hexdigest() != current['receiptSha256']:
@@ -3633,8 +3637,31 @@ class Runtime:
             raise ValueError('buffer_admission_metadata_invalid')
         return result
 
+    def _buffer_admission_metadata_folder(self, case_sha):
+        if not isinstance(case_sha, str) or re.fullmatch(r'[a-f0-9]{64}', case_sha) is None:
+            raise ValueError('buffer_admission_metadata_invalid')
+        root = self.root / 'buffer-admission-metadata'
+        folder = root / case_sha
+        for path in (root, folder):
+            try:
+                path.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+            try:
+                info = path.lstat()
+            except OSError:
+                raise ValueError('buffer_admission_metadata_invalid') from None
+            if (not stat.S_ISDIR(info.st_mode) or path.is_symlink()
+                    or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o700):
+                raise ValueError('buffer_admission_metadata_invalid')
+        return folder
+
     def _buffer_admission_record(self, cache, result, case, purpose, now):
         from buffer_preflight_reconciliation import _write_once
+        folder = self._buffer_admission_metadata_folder(cache.get('caseSha256'))
+        if cache.get('folder') != folder:
+            raise ValueError('buffer_admission_metadata_invalid')
         attempted = now.isoformat()
         expires = result.get('expiresAt') if isinstance(result, dict) else None
         reason_text = result.get('reason') if isinstance(result, dict) else None
@@ -3670,7 +3697,7 @@ class Runtime:
         }
         receipt_raw = canonical(receipt).encode()
         receipt_sha = hashlib.sha256(receipt_raw).hexdigest()
-        receipt_path = cache['folder'] / ('attempt-' + receipt_sha + '.json')
+        receipt_path = folder / ('attempt-' + receipt_sha + '.json')
         if receipt_path.exists() or receipt_path.is_symlink():
             from buffer_preflight_reconciliation import _bytes
             if _bytes(receipt_path) != receipt_raw:
@@ -3689,7 +3716,8 @@ class Runtime:
             'receiptPath': str(receipt_path),
             'receiptSha256': receipt_sha,
         }
-        atomic(cache['folder'] / 'current.json', pointer)
+        self._buffer_admission_metadata_folder(cache['caseSha256'])
+        atomic(folder / 'current.json', pointer)
         if outcome == 'unknown':
             return {'accepted': False, 'wait': True,
                     'reason': 'buffer_admission_unknown_hold'}

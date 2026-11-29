@@ -1580,6 +1580,56 @@ class BufferSocialCoreTests(unittest.TestCase):
             self.assertTrue(self.runtime._buffer_admission_cache(
                 case, before, NOW + timedelta(hours=1))['call'])
 
+    def test_admission_metadata_rejects_root_and_case_directory_symlinks(self):
+        from unittest.mock import patch
+        from buffer_admission_client import case_sha256
+        import buffer_preflight_reconciliation as recovery
+        job, _period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        case, before, main_ready, status_path, _status = self._admission_metadata_fixture(job)
+        metadata_root = self.runtime.root / 'buffer-admission-metadata'
+        outside = self.runtime.root.parent / 'outside-buffer-admission-metadata'
+        outside.mkdir(mode=0o700)
+        metadata_root.symlink_to(outside, target_is_directory=True)
+        with patch('runtime.BUFFER_ADMISSION_MAIN_READY', main_ready), \
+             patch.object(recovery, 'STATUS_PATH', status_path):
+            with self.assertRaisesRegex(ValueError, 'metadata_invalid'):
+                self.runtime._buffer_admission_cache(case, before, NOW)
+            metadata_root.unlink()
+            metadata_root.mkdir(mode=0o700)
+            case_folder = metadata_root / case_sha256(case)
+            case_folder.symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'metadata_invalid'):
+                self.runtime._buffer_admission_cache(case, before, NOW)
+
+    def test_admission_metadata_rejects_dangling_current_and_foreign_receipt(self):
+        from unittest.mock import patch
+        import buffer_preflight_reconciliation as recovery
+        job, _period = self._owner_not_sent_fixture(
+            code='buffer_transport_unknown', outcome='unknown')
+        with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        case, before, main_ready, status_path, _status = self._admission_metadata_fixture(job)
+        with patch('runtime.BUFFER_ADMISSION_MAIN_READY', main_ready), \
+             patch.object(recovery, 'STATUS_PATH', status_path):
+            cache = self.runtime._buffer_admission_cache(case, before, NOW)
+            current = cache['folder'] / 'current.json'
+            current.symlink_to(cache['folder'] / 'missing.json')
+            with self.assertRaises(ValueError):
+                self.runtime._buffer_admission_cache(case, before, NOW)
+            current.unlink()
+            self.runtime._buffer_admission_record(
+                cache, {'accepted': True, 'status': 'active',
+                        'expiresAt': (NOW + timedelta(seconds=390)).isoformat()},
+                case, 'initial_schedule', NOW)
+            pointer = json.loads(current.read_text())
+            pointer['receiptPath'] = str(self.runtime.root / 'foreign-receipt.json')
+            atomic(current, pointer)
+            with self.assertRaisesRegex(ValueError, 'metadata_invalid'):
+                self.runtime._buffer_admission_cache(case, before, NOW)
+
     def test_admission_enabled_does_not_register_unrelated_reconciliation(self):
         from unittest.mock import patch
         job, _period = self._owner_not_sent_fixture(
