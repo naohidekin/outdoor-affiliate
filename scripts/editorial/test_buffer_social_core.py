@@ -24,11 +24,34 @@ NOW = datetime(2026, 11, 20, 10, tzinfo=JST)
 CHANNEL = '6adfd45e2f1f5ed648e05a86'
 
 
+class AdmissionFake:
+    def __init__(self, *, upsert=True, clear=True, wait=False):
+        self.upsert_ok = upsert
+        self.clear_ok = clear
+        self.wait = wait
+        self.upserts = []
+        self.clears = []
+
+    @staticmethod
+    def enabled():
+        return True
+
+    def upsert(self, case, purpose, calls, now):
+        self.upserts.append((copy.deepcopy(case), purpose, calls, now))
+        return {'accepted': self.upsert_ok, 'wait': self.wait,
+                'reason': 'buffer_admission_wait'}
+
+    def clear(self, case, purpose, calls, now):
+        self.clears.append((copy.deepcopy(case), purpose, calls, now))
+        return {'accepted': self.clear_ok, 'reason': 'buffer_admission_wait'}
+
+
 class BufferSocialCoreTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
         import buffer_preflight_reconciliation as recovery
         import buffer_release_followup as followup
+        import buffer_admission_client as admission
         test_runtime.RuntimeTests.setUp(self)
         self.recovery_constants = [
             patch.object(recovery, 'REVIEWED_DEPENDENCY_PATHS', None),
@@ -41,6 +64,10 @@ class BufferSocialCoreTests(unittest.TestCase):
             patch.object(followup, 'REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_PATH', None),
             patch.object(followup, 'REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256', None),
             patch.object(followup, 'REVIEWED_FOLLOWUP_ENTRYPOINT', None),
+            patch.object(admission, 'ENTRYPOINT', None),
+            patch.object(admission, 'REVIEWED_DEPENDENCY_ENTRYPOINT', None),
+            patch.object(admission, 'REVIEWED_CONTROL_SOURCE_PATH', None),
+            patch.object(admission, 'REVIEWED_CONTROL_SOURCE_SHA256', None),
         ]
         for item in self.recovery_constants:
             item.start()
@@ -167,6 +194,292 @@ class BufferSocialCoreTests(unittest.TestCase):
                                'checks': [{'name': 'public_title', 'status': 'passed'},
                                           {'name': 'approved_body', 'status': 'passed'}]}})
         return job
+
+    def _approved_buffer_job(self):
+        job = self._published_for_period()
+        self.runtime.make_social(job)
+        job = self.runtime.ledger.get_job(job['id'])
+        self.approve(job)
+        self.runtime.consume()
+        job = self.runtime.ledger.get_job(job['id'])
+        self.config['bufferPostingEnabled'] = True
+        self.config['socialPostingEnabled'] = False
+        self.config['buffer'].update(transport='owner_oauth_v1',
+                                     maxBufferRequestsPerPost=18)
+        return job
+
+    def test_admission_disabled_keeps_existing_initial_path_without_io(self):
+        job = self._approved_buffer_job()
+        self.runtime._buffer_initial_readiness = lambda _now: {
+            'ready': False, 'reason': 'legacy_wait'}
+        self.assertEqual({'status': 'waiting_dependency', 'reason': 'legacy_wait'},
+                         self.runtime.publish_buffer_social(job, now=NOW))
+        self.assertIsNone(self.runtime.buffer_admission_client)
+
+    def test_admission_upsert_precedes_headroom_without_marker_budget_or_transport(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake()
+        self.runtime.buffer_admission_client = hint
+        self.runtime._buffer_initial_readiness = lambda _now: {
+            'ready': False, 'reason': 'buffer_owner_headroom_wait'}
+        publisher = unittest.mock.Mock(side_effect=AssertionError('no Buffer call'))
+        self.runtime.buffer_publisher = unittest.mock.Mock(schedule_or_check=publisher)
+        period = self.runtime.ledger.production_schedule.period_key(NOW)
+        before = self.runtime.ledger.inspect_buffer_requests(period)
+
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_owner_headroom_wait'},
+                         self.runtime.publish_buffer_social(job, now=NOW))
+        self.assertEqual(1, len(hint.upserts))
+        self.assertEqual(('initial_schedule', 8), hint.upserts[0][1:3])
+        publisher.assert_not_called()
+        self.assertEqual(before, self.runtime.ledger.inspect_buffer_requests(period))
+        self.assertFalse((self.runtime.root / 'buffer-publications' /
+                          (job['social']['revision'] + '.json')).exists())
+
+    def test_admission_rejection_falls_through_to_existing_root_wait(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake(upsert=False)
+        self.runtime.buffer_admission_client = hint
+        self.runtime._buffer_initial_readiness = unittest.mock.Mock(return_value={
+            'ready': False, 'reason': 'buffer_owner_headroom_wait'})
+        publisher = unittest.mock.Mock(side_effect=AssertionError('no Buffer call'))
+        self.runtime.buffer_publisher = unittest.mock.Mock(schedule_or_check=publisher)
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_owner_headroom_wait'},
+                         self.runtime.publish_buffer_social(job, now=NOW))
+        self.assertEqual(1, len(hint.upserts))
+        self.runtime._buffer_initial_readiness.assert_called_once()
+        publisher.assert_not_called()
+
+    def test_admission_explicit_root_wait_never_reaches_existing_ready_gate(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake(upsert=False, wait=True)
+        self.runtime.buffer_admission_client = hint
+        self.runtime._buffer_initial_readiness = unittest.mock.Mock(
+            side_effect=AssertionError('explicit Root wait cannot authorize'))
+        publisher = unittest.mock.Mock(side_effect=AssertionError('no Buffer call'))
+        self.runtime.buffer_publisher = unittest.mock.Mock(schedule_or_check=publisher)
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_admission_wait'},
+                         self.runtime.publish_buffer_social(job, now=NOW))
+        publisher.assert_not_called()
+
+    def test_admission_requires_root_snapshot_after_prior_runtime_attempt(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake()
+        self.runtime.buffer_admission_client = hint
+        self.runtime._buffer_initial_readiness = lambda _now: {'ready': True}
+
+        def schedule(current, now=None):
+            atomic(self.runtime.root / 'buffer-publications' /
+                   (current['social']['revision'] + '.json'), {
+                       'revision': current['social']['revision'], 'phase': 'scheduled',
+                       'pending': None, 'bufferRequests': 1,
+                       'sharedRateLimits': [
+                           {'name': str(seconds), 'quota': limit, 'window': seconds,
+                            'remaining': limit - 1, 'resetAfter': 600}
+                           for seconds, limit in ((900, 12), (86400, 30), (2592000, 900))],
+                       'retryAfter': None})
+            return {'status': 'scheduled', 'verified': False,
+                    'fingerprint': current['social']['revision'],
+                    'bufferPostId': 'buffer-' + current['id'][-8:],
+                    'dueAt': (NOW + timedelta(hours=1)).isoformat()}
+
+        publisher = unittest.mock.Mock()
+        publisher.schedule_or_check = unittest.mock.Mock(side_effect=schedule)
+        self.runtime.buffer_publisher = publisher
+        self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertIsNotNone(self.runtime._buffer_last_attempt_completed_at)
+
+        second = copy.deepcopy(job)
+        second['id'] = 'article-' + 'd' * 24
+        second['social']['proposal']['text'] += ' 別案件'
+        revision = fingerprint(second['social']['proposal'])
+        second['social']['revision'] = revision
+        second['social']['review']['fingerprint'] = revision
+        second['social']['approval'].update(
+            revision=revision, request_id='camp-' + 'e' * 24)
+        second['stage'] = 'social_approved'
+        with sqlite3.connect(self.runtime.ledger.db_path) as db:
+            db.execute('INSERT INTO jobs VALUES (?,?)', (
+                second['id'], json.dumps(second, ensure_ascii=False, sort_keys=True,
+                                         separators=(',', ':'))))
+        audit_key = fingerprint({'id': second['id'], 'revision': second['revision'],
+                                 'publication': second['publication']})
+        atomic(self.runtime.root / 'post-publication-audits' / (audit_key + '.json'), {
+            'schemaVersion': 1, 'status': 'success', 'id': second['id'],
+            'revision': second['revision'], 'auditKey': audit_key,
+            'publication': second['publication'], 'attempts': [],
+            'startedAt': NOW.isoformat(), 'completedAt': NOW.isoformat(),
+            'nextAttemptAt': None, 'action': None,
+            'result': {'passed': True, 'status': 'passed', 'issues': [],
+                       'checks': [{'name': 'public_title', 'status': 'passed'},
+                                  {'name': 'approved_body', 'status': 'passed'}]}})
+
+        # Even a local hint failure cannot let the second case reuse the old Root snapshot.
+        hint.upsert_ok = False
+        with unittest.mock.patch('buffer_preflight_reconciliation.status_observed_after',
+                                 return_value={'ready': False,
+                                               'reason': 'buffer_owner_status_refresh_wait'}):
+            self.assertEqual({'status': 'waiting_dependency',
+                              'reason': 'buffer_owner_status_refresh_wait'},
+                             self.runtime.publish_buffer_social(second, now=NOW))
+        self.assertEqual(1, publisher.schedule_or_check.call_count)
+        self.assertFalse((self.runtime.root / 'buffer-publications' /
+                          (revision + '.json')).exists())
+
+        with unittest.mock.patch('buffer_preflight_reconciliation.status_observed_after',
+                                 return_value={'ready': True}):
+            saved = self.runtime.publish_buffer_social(second, now=NOW)
+        self.assertEqual('social_scheduled', saved['stage'])
+        self.assertEqual(2, publisher.schedule_or_check.call_count)
+
+    def test_admission_due_ticket_uses_known_call_count_before_root_wait(self):
+        job = self._approved_buffer_job()
+        revision = job['social']['revision']
+        due = NOW + timedelta(hours=1)
+        scheduled = self.runtime.ledger.record_buffer_social_schedule(
+            job['id'], revision, {
+                'status': 'scheduled', 'verified': False, 'fingerprint': revision,
+                'bufferPostId': 'buffer-post-due', 'dueAt': due.isoformat()}, now=NOW)
+        atomic(self.runtime.root / 'buffer-publications' / (revision + '.json'), {
+            'revision': revision, 'phase': 'scheduled', 'pending': None,
+            'bufferRequests': 1, 'polls': 0, 'nextCheckAt': due.isoformat(),
+            'preflightAt': NOW.isoformat(), 'sharedRateLimits': [], 'retryAfter': None})
+        marker = self.runtime.root / 'buffer-publications' / (revision + '.json')
+        value = json.loads(marker.read_text())
+        value.update(jobId=job['id'],
+                     approvalRequestId=job['social']['approval']['request_id'],
+                     postId='buffer-post-due')
+        atomic(marker, value)
+        hint = AdmissionFake()
+        self.runtime.buffer_admission_client = hint
+        self.runtime._buffer_scheduled_readiness = lambda _now, _calls: {
+            'ready': False, 'reason': 'buffer_owner_headroom_wait'}
+        publisher = unittest.mock.Mock(side_effect=AssertionError('no Buffer call'))
+        self.runtime.buffer_publisher = unittest.mock.Mock(schedule_or_check=publisher)
+
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_owner_headroom_wait'},
+                         self.runtime.publish_buffer_social(scheduled, now=due))
+        self.assertEqual(('due_verification', 1), hint.upserts[0][1:3])
+        publisher.assert_not_called()
+
+        value = json.loads(marker.read_text())
+        value['approvalRequestId'] = 'camp-' + 'f' * 24
+        atomic(marker, value)
+        hint.upserts.clear()
+        self.runtime._buffer_scheduled_readiness = unittest.mock.Mock(
+            side_effect=AssertionError('binding drift blocks before Root status'))
+        self.assertEqual({'status': 'waiting_dependency',
+                          'reason': 'buffer_admission_binding_wait'},
+                         self.runtime.publish_buffer_social(scheduled, now=due))
+        self.assertEqual([], hint.upserts)
+        publisher.assert_not_called()
+
+    def test_admission_never_registers_unapproved_unknown_or_unrelated_dedup(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake()
+        self.runtime.buffer_admission_client = hint
+        job['social']['approval']['action'] = 'held'
+        self._save(job)
+        with self.assertRaisesRegex(ValueError, 'current_social_owner_approval_required'):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertEqual([], hint.upserts)
+
+    def test_admission_known_recovery_metadata_failure_holds_without_claim_or_api(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake()
+        self.runtime.buffer_admission_client = hint
+        marker = self.runtime.root / 'buffer-publications' / (job['social']['revision'] + '.json')
+        atomic(marker, {'revision': job['social']['revision'], 'phase': 'dedup',
+                        'pending': None, 'bufferRequests': 1,
+                        'sharedRateLimits': [], 'retryAfter': None})
+        publisher = unittest.mock.Mock(side_effect=AssertionError('no Buffer call'))
+        self.runtime.buffer_publisher = unittest.mock.Mock(schedule_or_check=publisher)
+        with unittest.mock.patch.dict('buffer_preflight_reconciliation.TARGETS', {
+                job['id']: job['social']['revision']}), \
+             unittest.mock.patch('buffer_preflight_reconciliation.admission_eligibility',
+                                 side_effect=ValueError('fixture metadata drift')), \
+             unittest.mock.patch('buffer_preflight_reconciliation.claim') as claim:
+            self.assertEqual({'status': 'waiting_dependency',
+                              'reason': 'buffer_admission_binding_wait'},
+                             self.runtime.publish_buffer_social(job, now=NOW))
+        self.assertEqual([], hint.upserts)
+        claim.assert_not_called()
+        publisher.assert_not_called()
+
+        job['social']['approval']['action'] = 'approved'
+        self._save(job)
+        marker = self.runtime.root / 'buffer-publications' / (job['social']['revision'] + '.json')
+        for phase in ('unknown', 'dedup'):
+            atomic(marker, {'revision': job['social']['revision'], 'phase': phase,
+                            'pending': None, 'bufferRequests': 1,
+                            'sharedRateLimits': [], 'retryAfter': None})
+            with self.subTest(phase=phase), self.assertRaises(ValueError):
+                self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertEqual([], hint.upserts)
+
+    def test_admission_excludes_local_cap_future_and_poll_max(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake()
+        self.runtime.buffer_admission_client = hint
+        self.runtime._buffer_initial_readiness = lambda _now: {
+            'ready': False, 'reason': 'legacy_wait'}
+        with unittest.mock.patch.object(self.runtime.ledger, 'inspect_buffer_requests',
+                                        return_value={'limit': 60, 'remaining': 17,
+                                                      'retryAfterUntil': None}):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertEqual([], hint.upserts)
+
+        job['stage'] = 'social_scheduled'
+        future = NOW + timedelta(minutes=30)
+        job['social']['bufferSchedule'] = {'nextCheckAt': future.isoformat(), 'duePolls': 0}
+        self._save(job)
+        atomic(self.runtime.root / 'buffer-publications' /
+               (job['social']['revision'] + '.json'), {
+                   'revision': job['social']['revision'], 'phase': 'scheduled',
+                   'pending': None, 'bufferRequests': 1, 'polls': 0,
+                   'nextCheckAt': future.isoformat(), 'preflightAt': NOW.isoformat(),
+                   'sharedRateLimits': [], 'retryAfter': None})
+        with self.assertRaises(ValueError):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertEqual([], hint.upserts)
+
+        job['social']['bufferSchedule']['duePolls'] = 3
+        job['social']['bufferSchedule']['nextCheckAt'] = None
+        self._save(job)
+        with self.assertRaises(ValueError):
+            self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertEqual([], hint.upserts)
+
+    def test_schedule_success_clear_failure_preserves_scheduled_stage(self):
+        job = self._approved_buffer_job()
+        hint = AdmissionFake(clear=False)
+        self.runtime.buffer_admission_client = hint
+        self.runtime._buffer_initial_readiness = lambda _now: {'ready': True}
+
+        def schedule(current, now=None):
+            atomic(self.runtime.root / 'buffer-publications' /
+                   (current['social']['revision'] + '.json'), {
+                       'revision': current['social']['revision'], 'phase': 'scheduled',
+                       'pending': None, 'bufferRequests': 1,
+                       'sharedRateLimits': [
+                           {'name': str(seconds), 'quota': limit, 'window': seconds,
+                            'remaining': limit - 1, 'resetAfter': 600}
+                           for seconds, limit in ((900, 12), (86400, 30), (2592000, 900))],
+                       'retryAfter': None})
+            return {'status': 'scheduled', 'verified': False,
+                    'fingerprint': current['social']['revision'],
+                    'bufferPostId': 'buffer-post-hint',
+                    'dueAt': (NOW + timedelta(hours=1)).isoformat()}
+
+        self.runtime.buffer_publisher = unittest.mock.Mock(schedule_or_check=schedule)
+        saved = self.runtime.publish_buffer_social(job, now=NOW)
+        self.assertEqual('social_scheduled', saved['stage'])
+        self.assertEqual(1, len(hint.upserts))
+        self.assertEqual(1, len(hint.clears))
 
     @staticmethod
     def _buffer_proposal():

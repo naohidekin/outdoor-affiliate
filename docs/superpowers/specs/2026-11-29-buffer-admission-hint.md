@@ -1,0 +1,15 @@
+# Buffer admission hint design
+
+Camp may publish a short-lived local admission hint only for an already approved Buffer schedule or a known due verification. The hint is advisory: it grants no approval, provider authority, budget, claim, retry, or publication right.
+
+The wire contract source is `/Users/NaohideKin/dev/x-post-fair-admission-20261129/docs/fair-admission-contract-v1.md`; earlier draft response fields are deprecated. Production is disabled while `buffer_admission_client.ENTRYPOINT` is `None`. Arming requires the fixed Camp waiter entrypoint and matching frozen dependency path in source. A fixed local Node process receives one bounded JSON request. It is separate from the six-method Buffer transport and cannot make provider calls.
+
+Root may separately impose a non-renewable `yieldUntil`. Camp never sends or derives Root's first-seen or yield deadline, and refreshing this 390-second ticket must not extend Root-owned admission priority. The draft response DTO will be updated only after that frozen Root contract is reviewed.
+
+Runtime registers only after the existing article/SNS approval, target, audit, marker and local-cap checks. An `active` response is advisory and does not mean ready. `wait`, `refused`, malformed output, and transport failure all fall through to the existing Root priority/quota decision; they never create provider-unknown state or retry authority. Existing Root readiness, immutable reconciliation authority, one-use claim, Buffer request reservation and readback remain authoritative. Successful or terminal processing clears best-effort; a clear failure cannot change the Buffer result and expires after 390 seconds. Held or stopped work without an existing execution path relies on this TTL rather than adding a daemon.
+
+Root revalidates approval and state independently. `approval_unverified` and `state_unavailable` are diagnostic refusal codes only; Main still relies on its own prior approval checks and all existing execution gates. Whether future Root releases require any additional Main-side handling remains an arming-time review point, not a reason to weaken current guards.
+
+A valid Root `wait` response is an explicit local fairness hold, not permission to proceed. A refused, malformed, or unavailable local hint falls through to all existing publication gates. Once this armed Runtime has attempted Buffer work, a later eligible case also requires a Root production-status snapshot whose `updatedAt` is strictly after that attempt completed; this prevents a second case from consuming a one-use claim against the same stale headroom snapshot. The boundary is in-memory for one Runtime process, creates no API call, and is disabled with the adapter.
+
+This first Main hook registers normal initial work only when no marker exists, plus the separately authorized exact-two recovery. It does not broaden deferred, unknown, ordinal-zero-marker, or other recovery states. Due tickets additionally bind the current job, approval request and Buffer post ID. Immediate cleanup for unrelated held/stopped work is outside the existing execution path and remains TTL-based.

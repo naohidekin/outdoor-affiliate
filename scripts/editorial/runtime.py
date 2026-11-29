@@ -132,7 +132,8 @@ def safe_publication_diagnostic(value):
 class Runtime:
     def __init__(self, config, models=None, catalog=None, slack=None, renderer=None, publisher=None,
                  analytics=None, reporter=None, social_publisher=None, buffer_publisher=None,
-                 social_cards=None, post_auditor=None, clock=None, buffer_client=None):
+                 social_cards=None, post_auditor=None, clock=None, buffer_client=None,
+                 buffer_admission_client=None):
         self.clock = clock or (lambda: datetime.now(JST))
         self.execution_policy = execution_policy(config)
         for feature in ('socialGenerationEnabled', 'socialReviewEnabled'):
@@ -175,6 +176,8 @@ class Runtime:
         self.social_publisher = social_publisher
         self.buffer_publisher = buffer_publisher
         self.buffer_client = buffer_client
+        self.buffer_admission_client = buffer_admission_client
+        self._buffer_last_attempt_completed_at = None
         self.post_auditor = post_auditor
         from analytics import Analytics
         from reporting import Reporter
@@ -3217,6 +3220,13 @@ class Runtime:
             raise ValueError('current_social_owner_approval_required')
         before = self._buffer_request_snapshot(social['revision'])
         recovery = None
+        admission = self._buffer_admission_registration(
+            current, before, now, settings)
+        if isinstance(admission, dict) and admission.get('wait') is True:
+            return {'status': 'waiting_dependency', 'reason': admission['reason']}
+        refresh = self._buffer_admission_snapshot_refresh(admission)
+        if refresh.get('ready') is not True:
+            return {'status': 'waiting_dependency', 'reason': refresh['reason']}
         if (before.get('markerExists') is False and current.get('stage') == 'social_approved'
                 and settings.get('transport') == 'owner_oauth_v1'):
             initial = self._buffer_initial_readiness(self.clock())
@@ -3273,6 +3283,9 @@ class Runtime:
             result = self.buffer_publisher.schedule_or_check(current, now=now)
         except Exception as error:
             caught = error
+        finally:
+            if isinstance(admission, dict) and admission.get('armed') is True:
+                self._buffer_last_attempt_completed_at = self.clock()
         after = self._buffer_request_snapshot(social['revision'])
         actual = after['requestCount'] - before['requestCount']
         if actual < 0 or hold is None and actual:
@@ -3305,6 +3318,9 @@ class Runtime:
                     outcome='failed' if caught is not None or (result or {}).get('status') == 'unverified'
                     else 'success', now=now)
         if caught is not None:
+            if self._owner_not_sent_zero_graphql(before, after, caught, current) \
+                    or getattr(caught, 'outcome', None) == 'unknown':
+                self._buffer_admission_clear(current, admission, self.clock())
             raise caught
         if not isinstance(result, dict):
             raise ValueError('buffer_publication_requires_reconciliation')
@@ -3321,14 +3337,122 @@ class Runtime:
                 poll_interval_seconds=interval,
                 max_due_polls=settings.get('maxDuePolls', 3))
             if result.get('status') == 'scheduled':
+                self._buffer_admission_clear(current, admission, self.clock())
                 self._notify_buffer_scheduled(scheduled)
             return scheduled
         if result.get('status') == 'verified' and result.get('verified') is True:
             posted = self.ledger.record_buffer_social_publication(
                 current['id'], social['revision'], result)
+            self._buffer_admission_clear(current, admission, self.clock())
             self.notify_social_posted(posted)
             return posted
+        if result.get('status') == 'unverified':
+            self._buffer_admission_clear(current, admission, self.clock())
         raise ValueError('buffer_publication_requires_reconciliation')
+
+    def _buffer_admission_registration(self, current, before, now, settings):
+        """Register one advisory ticket only after local eligibility is proven."""
+        if settings.get('transport') != 'owner_oauth_v1':
+            return None
+        client = self.buffer_admission_client
+        if client is None:
+            from buffer_admission_client import BufferAdmissionClient
+            try:
+                enabled = BufferAdmissionClient.enabled()
+            except (OSError, RuntimeError, ValueError):
+                return {'accepted': False, 'armed': True,
+                        'reason': 'buffer_admission_configuration_wait'}
+            if not enabled:
+                return None
+            client = self.buffer_admission_client = BufferAdmissionClient()
+        enabled = getattr(client, 'enabled', None)
+        if callable(enabled):
+            try:
+                if not enabled():
+                    return None
+            except (OSError, RuntimeError, ValueError):
+                return {'accepted': False, 'armed': True,
+                        'reason': 'buffer_admission_configuration_wait'}
+        social = current.get('social') or {}
+        approval = social.get('approval') or {}
+        purpose = None
+        calls = None
+        if (before.get('markerExists') is False
+                and before.get('phase') is None and before.get('pending') is None
+                and current.get('stage') == 'social_approved'):
+            purpose, calls = 'initial_schedule', 8
+        elif before.get('phase') == 'dedup' and before.get('pending') is None:
+            from buffer_preflight_reconciliation import TARGETS
+            if TARGETS.get(current.get('id')) != social.get('revision'):
+                return None
+            try:
+                from buffer_preflight_reconciliation import admission_eligibility
+                if admission_eligibility(self, current).get('eligible') is True:
+                    purpose, calls = 'initial_schedule', 8
+            except (OSError, ValueError):
+                return {'accepted': False, 'armed': True, 'wait': True,
+                        'reason': 'buffer_admission_binding_wait'}
+        else:
+            due = self._buffer_due_readiness_calls(
+                current, before, now, settings.get('maxDuePolls', 3))
+            schedule = social.get('bufferSchedule') or {}
+            due_bound = (before.get('jobId') == current.get('id')
+                         and before.get('approvalRequestId') == approval.get('request_id')
+                         and isinstance(before.get('postId'), str) and before['postId']
+                         and before.get('postId') == schedule.get('bufferPostId'))
+            if due in (1, 2) and due_bound:
+                purpose, calls = 'due_verification', due
+            elif due in (1, 2):
+                return {'accepted': False, 'armed': True, 'wait': True,
+                        'reason': 'buffer_admission_binding_wait'}
+        if purpose is None:
+            return None
+        maximum = (settings.get('maxBufferRequestsPerPost', 18)
+                   if type(settings.get('maxBufferRequestsPerPost', 18)) is int else 18)
+        allowance = max(0, maximum - before['requestCount'])
+        period = self.ledger.production_schedule.period_key(now)
+        if allowance <= 0 or period is None:
+            return None
+        budget = self.ledger.inspect_buffer_requests(period)
+        retry_until = budget.get('retryAfterUntil')
+        try:
+            blocked = retry_until is not None and now < timestamp(retry_until)
+        except (TypeError, ValueError):
+            blocked = True
+        if (budget.get('limit') != self.ledger.BUFFER_REQUEST_LIMIT
+                or type(budget.get('remaining')) is not int
+                or budget['remaining'] < allowance or blocked):
+            return None
+        case = {'jobId': current['id'], 'revision': social['revision'],
+                'approvalRequestId': approval.get('request_id')}
+        try:
+            result = client.upsert(case, purpose, calls, now)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            result = {'accepted': False, 'reason': 'buffer_admission_wait'}
+        if result is None:
+            return None
+        return {**result, 'armed': True, 'case': case,
+                'purpose': purpose, 'graphqlCalls': calls}
+
+    def _buffer_admission_snapshot_refresh(self, admission):
+        if (not isinstance(admission, dict) or admission.get('armed') is not True
+                or self._buffer_last_attempt_completed_at is None):
+            return {'ready': True}
+        from buffer_preflight_reconciliation import status_observed_after
+        return status_observed_after(self._buffer_last_attempt_completed_at)
+
+    def _buffer_admission_clear(self, current, admission, now):
+        """Clear best-effort; a failed clear never changes the Buffer result."""
+        if not isinstance(admission, dict) or admission.get('accepted') is not True:
+            return None
+        client = self.buffer_admission_client
+        if client is None:
+            return None
+        try:
+            return client.clear(admission['case'], admission['purpose'],
+                                admission['graphqlCalls'], now)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
 
     def _buffer_social_publisher(self):
         if self.buffer_publisher is None:

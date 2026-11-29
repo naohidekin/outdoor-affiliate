@@ -327,6 +327,9 @@ class ReconciliationTests(unittest.TestCase):
              patch.object(recovery, "REVIEWED_OWNER_FREEZE_RECEIPT_SHA256", self.freeze_sha):
             successor = recovery.prepare_successor(self.runtime, grant)
             recovery.apply_successor(self.runtime, successor, grant)
+            admission = recovery.admission_eligibility(self.runtime, job)
+            self.assertTrue(admission["eligible"])
+            self.assertEqual(fingerprint(successor), admission["manifestSha256"])
             self.assertEqual("buffer_owner_priority_work",
                              recovery.readiness(self.runtime, job, NOW)["reason"])
             with sqlite3.connect(self.governor) as db:
@@ -384,6 +387,14 @@ class ReconciliationTests(unittest.TestCase):
                          recovery.initial_readiness(NOW))
         self._status(available=9, refresh=True)
         self.assertEqual({"ready": True}, recovery.initial_readiness(NOW))
+
+    def test_status_after_attempt_requires_strictly_new_root_snapshot(self):
+        self._status(available=9, refresh=False)
+        self.assertEqual(
+            {"ready": False, "reason": "buffer_owner_status_refresh_wait"},
+            recovery.status_observed_after(NOW))
+        self.assertEqual({"ready": True},
+                         recovery.status_observed_after(NOW - timedelta(milliseconds=1)))
 
     def test_armed_priority_status_is_strict_fresh_and_purpose_bounded(self):
         contract = self._priority_contract()

@@ -336,6 +336,21 @@ def scheduled_readiness(now, graphql_calls):
     return _status_readiness(now, graphql_calls)
 
 
+def status_observed_after(value):
+    """Require a Root snapshot produced after this Runtime's last Buffer attempt."""
+    wait = {"ready": False, "reason": "buffer_owner_status_refresh_wait"}
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        return wait
+    try:
+        _, status = _read(STATUS_PATH)
+        observed = datetime.fromisoformat(status["updatedAt"].replace("Z", "+00:00"))
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        return wait
+    if observed.utcoffset() != timedelta(0) or observed <= value.astimezone(timezone.utc):
+        return wait
+    return {"ready": True}
+
+
 def _grant(value):
     fields = {"schemaVersion", "kind", "scope", "instructionReference", "instructionSha256"}
     _require(isinstance(value, dict) and set(value) == fields
@@ -584,6 +599,29 @@ def readiness(runtime, job, now):
     if status.get("ready") is not True:
         return status
     return {"ready": True, "manifestSha256": fingerprint(authorization)}
+
+
+def admission_eligibility(runtime, job):
+    """Validate immutable exact-two authority without testing shared headroom."""
+    _require(TARGETS.get(job.get("id")) == (job.get("social") or {}).get("revision"),
+             "target")
+    old_raw, manifest = _authorization(runtime)
+    authorization = _readiness_authorization(runtime, job, old_raw, manifest)
+    bound = manifest["markers"][job["id"]]
+    raw = (runtime.root / "buffer-publications" / (bound["revision"] + ".json")).read_bytes()
+    archived = (runtime.root / "buffer-preflight-reconciliation" /
+                (job["id"] + "-original-marker.json")).read_bytes()
+    _require(raw == archived and hashlib.sha256(raw).hexdigest() == bound["sha256"],
+             "marker_changed")
+    operations = (manifest.get("ownerEvidence") or {}).get("operations")
+    _require(isinstance(operations, list) and len(operations) == len(TARGETS),
+             "authorization")
+    operation = operations[list(TARGETS).index(job["id"])]
+    _require(operation == _operation(job["id"], TARGETS[job["id"]],
+                                     ((job.get("social") or {}).get("approval") or {})
+                                     .get("request_id")), "authorization")
+    _no_owner_effects([operation])
+    return {"eligible": True, "manifestSha256": fingerprint(authorization)}
 
 
 def claim(runtime, job, ready):
