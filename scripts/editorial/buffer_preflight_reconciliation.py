@@ -39,16 +39,68 @@ SUCCESSOR_NAME = "authorization-successor-v2.json"
 OWNER_FREEZE_KIND = "camp_owner_oauth_release_freeze_v2"
 OWNER_ENTRYPOINT = Path(ENTRYPOINT)
 
-# Filled only by a reviewed code change after the owner v2 release freezes.
-# Callers cannot provide paths or hashes at runtime. Keeping both unset retains
-# the original v1 readiness behavior; setting either without the other blocks.
-REVIEWED_DEPENDENCY_PATHS = None
-REVIEWED_DEPENDENCY_RELEASE = None
-REVIEWED_OWNER_FREEZE_RECEIPT_PATH = None
-REVIEWED_OWNER_FREEZE_RECEIPT_SHA256 = None
-# Armed only after the owner worker release and shared priority predicate freeze.
-REVIEWED_PRIORITY_STATUS_CONTRACT = None
-
+# Reviewed immutable owner release; all values are fixed in code, not caller input.
+REVIEWED_DEPENDENCY_PATHS = {
+    'installation/source-installed.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v12-cutover-20261129/source-installed.json'),
+    'v1/execute-camp-buffer.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v1/execute-camp-buffer.mjs'),
+    'v1/runtime.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v1/runtime.mjs'),
+    'v1/transport.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v1/transport.mjs'),
+    'v2/authority.py': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/authority.py'),
+    'v2/contract.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/contract.json'),
+    'v2/deadline.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/deadline.mjs'),
+    'v2/error-catalog.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/error-catalog.json'),
+    'v2/execute-camp-buffer.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/execute-camp-buffer.mjs'),
+    'v2/execution-policy-v1.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/execution-policy-v1.json'),
+    'v2/fixture-request.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/fixture-request.json'),
+    'v2/fixture-response.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/fixture-response.json'),
+    'v2/package.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/package.json'),
+    'v2/protocol.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/protocol.mjs'),
+    'v2/request.schema.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/request.schema.json'),
+    'v2/response.schema.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/response.schema.json'),
+    'v2/runtime.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/runtime.mjs'),
+    'v2/test/authority-fixtures.py': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/test/authority-fixtures.py'),
+    'v2/test/protocol.test.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/test/protocol.test.mjs'),
+    'v2/test/runtime.test.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/test/runtime.test.mjs'),
+    'v2/test/transport.test.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/test/transport.test.mjs'),
+    'v2/transport.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.local/camp-oauth-transport-v2/transport.mjs'),
+    'worker/release-manifest.json': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-budget-v12-20261129/release-manifest.json'),
+    'worker/src/camp-buffer-priority.mjs': Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/approval-bridge-budget-v12-20261129/src/camp-buffer-priority.mjs'),
+}
+REVIEWED_DEPENDENCY_RELEASE = {'claimRoot': '/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/camp-oauth-transport-v1',
+ 'currentSha256': {'installation/source-installed.json': '894887fb2e1b7a79114ca2629ae859ea7360967ed70644824ba2bb020c44d5f9',
+                   'v2/authority.py': '8671c41753c395d56ef757ef79a2b63787d89b09074779d1d6e8707479f92840',
+                   'v2/contract.json': '42250f1fea9b700a5efdfa834405a513f23799e789d4fdb5e6ae0858d300ff2f',
+                   'v2/deadline.mjs': '9487266ddc7c98ddfc62c0d9860fb3c8b48406787a78de41d5cc36ae26feb457',
+                   'v2/error-catalog.json': '173f54d16b824a6aaead05ac4a70e6b0adca09ec391de446781f62b4c3475078',
+                   'v2/execute-camp-buffer.mjs': 'b4768e3f2a656085fc8a6e95646869ed043693696d804e427b34e3153b82c682',
+                   'v2/execution-policy-v1.json': 'befd42675aa5adbc6bb9836225cd8f8f8e1a5dc58e27c017f9730c63eeeb0f9c',
+                   'v2/fixture-request.json': '38bf4f7317d77412153e7fbbb3b77ca4aec2796c7f398f44d08d569f972ae126',
+                   'v2/fixture-response.json': '54d987bc9ab465bf4cf5ee90d8e642eba05c131767179629ac6cb7f24ae32aba',
+                   'v2/package.json': '340e25faf3a558f2b9228f0ffd5c9ede8e6560a08f1d9cba29e69e4c6acf4a09',
+                   'v2/protocol.mjs': 'ad24ffa44a4c7bb45189dd5b6430283112ecadc02deeea358c34a3a6b24f8674',
+                   'v2/request.schema.json': '960415267d56769c0727702841763e3ff55958ba7de196ca7ff9ecf549762b66',
+                   'v2/response.schema.json': '6ef17f56dbb8e324870306ae784746710189e9c5adde15f44fce1f73eecbdc87',
+                   'v2/runtime.mjs': 'efaba214e00ff2a769017e885928a0abaa358e0551c71989c6c4c125f4bfb7f4',
+                   'v2/test/authority-fixtures.py': 'e5d1ebac2d64ec677e5326ac6d26e09e6f360bc6f1bd0baa29b52a26d8819ccf',
+                   'v2/test/protocol.test.mjs': 'a3ad4a7fa91698ece8888024d127440be2f88947a68bc10b5d057334003f131b',
+                   'v2/test/runtime.test.mjs': 'abb0441dbf417c9b3de53bb16e52a8e4457fd63211a8711b2fa22546ebc85a9b',
+                   'v2/test/transport.test.mjs': 'e760167f86b8166d7c2dd3dd3a4bc17bfc5465156a351af267dc3b6ab8362619',
+                   'v2/transport.mjs': 'cda60e3b8d4016b27f334ae000cf42042b2db38459b49762aa765a0dc27c9cb2',
+                   'worker/release-manifest.json': '2d0fd3fd116b0374c4d8bf867f4fd63ea9e3fd67d087410aa3b167cd3ed8e2dc',
+                   'worker/src/camp-buffer-priority.mjs': 'edd6c89655b87cca555ed18195521a72c385407b6d90d231b598a4b6ea702491'},
+ 'entrypoint': 'v2/execute-camp-buffer.mjs',
+ 'operationNamespace': 'camp-buffer:v1',
+ 'previousSha256': {'v1/execute-camp-buffer.mjs': 'b4768e3f2a656085fc8a6e95646869ed043693696d804e427b34e3153b82c682',
+                    'v1/runtime.mjs': '594e06b8ce3580b9a3c29b69f23e7d8becfe793fc92bcaf16300abade1ea305f',
+                    'v1/transport.mjs': 'cda60e3b8d4016b27f334ae000cf42042b2db38459b49762aa765a0dc27c9cb2'},
+ 'reviewId': 'buffer-budget-v12-20261129',
+ 'schemaVersion': 1}
+REVIEWED_OWNER_FREEZE_RECEIPT_PATH = Path('/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/.private/budget-v12-cutover-20261129/camp-owner-oauth-release-freeze-v2.json')
+REVIEWED_OWNER_FREEZE_RECEIPT_SHA256 = 'e39f88c234e497340e20193845142aea6ed0a66bb161d4b4915fe5658dc9b78e'
+REVIEWED_PRIORITY_STATUS_CONTRACT = {'ownerReleaseSha256': '2d0fd3fd116b0374c4d8bf867f4fd63ea9e3fd67d087410aa3b167cd3ed8e2dc',
+ 'predicateId': 'camp-buffer-priority-v1',
+ 'predicateSha256': 'edd6c89655b87cca555ed18195521a72c385407b6d90d231b598a4b6ea702491',
+ 'schemaVersion': 1}
 
 def _require(value, reason):
     if not value:

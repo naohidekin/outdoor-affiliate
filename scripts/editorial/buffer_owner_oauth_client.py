@@ -10,7 +10,7 @@ import subprocess
 NODE = "/usr/local/bin/node"
 NODE_ARGUMENTS = ("--dns-result-order=ipv4first", "--disable-warning=ExperimentalWarning")
 ENTRYPOINT = ("/Users/yuueikaiakabaneshounikakurinikku/x-auto-poster/"
-              ".local/camp-oauth-transport-v1/execute-camp-buffer.mjs")
+              ".local/camp-oauth-transport-v2/execute-camp-buffer.mjs")
 OWNER_HOME = "/Users/yuueikaiakabaneshounikakurinikku"
 ORGANIZATION_ID = "6adf7fbb37d17051a678fba0"
 CHANNEL_ID = "6adfd45e2f1f5ed648e05a86"
