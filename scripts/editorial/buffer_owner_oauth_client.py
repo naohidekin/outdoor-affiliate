@@ -53,6 +53,10 @@ INITIAL_SNAPSHOT_REQUIRED_SOURCE_ROLES = frozenset({
     "entrypoint", "contract", "runtime", "authority", "query",
     "sanitizer", "receipt", "claim", "governor", "transport",
 })
+INITIAL_SNAPSHOT_ALLOWED_ROLE_ALIASES = frozenset({
+    frozenset({"query", "sanitizer"}),
+    frozenset({"receipt", "claim", "transport"}),
+})
 
 
 class BufferOwnerOAuthError(ValueError):
@@ -132,6 +136,13 @@ class BufferOwnerOAuthClient:
             if (resolved["entrypoint"] != resolved_entrypoint
                     or not all(path.is_relative_to(owner_root) for path in resolved.values())):
                 return False
+            roles_by_path = {}
+            for name, path in resolved.items():
+                roles_by_path.setdefault(path, set()).add(name)
+            if any(frozenset(names) not in INITIAL_SNAPSHOT_ALLOWED_ROLE_ALIASES
+                   for names in roles_by_path.values() if len(names) > 1):
+                return False
+            expected_by_path = {}
             for name, path in paths.items():
                 if (not isinstance(name, str)
                         or re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", name) is None
@@ -140,6 +151,10 @@ class BufferOwnerOAuthClient:
                         or re.fullmatch(r"[a-f0-9]{64}", hashes[name]) is None
                         or path.is_symlink()):
                     return False
+                if (resolved[name] in expected_by_path
+                        and expected_by_path[resolved[name]] != hashes[name]):
+                    return False
+                expected_by_path[resolved[name]] = hashes[name]
                 raw = _reviewed_bytes(
                     path, entrypoint=resolved[name] == resolved_entrypoint)
                 if hashlib.sha256(raw).hexdigest() != hashes[name]:

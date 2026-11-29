@@ -226,6 +226,8 @@ class BufferOwnerOAuthClientTests(unittest.TestCase):
             paths = {role: root / (role + ".mjs")
                      for role in owner.INITIAL_SNAPSHOT_REQUIRED_SOURCE_ROLES}
             paths["sanitizer"] = paths["query"]
+            paths["receipt"] = paths["transport"]
+            paths["claim"] = paths["transport"]
             paths["bootstrap"] = root / "bootstrap.mjs"
             for role, path in paths.items():
                 path.write_bytes(role.encode())
@@ -249,9 +251,42 @@ class BufferOwnerOAuthClientTests(unittest.TestCase):
                 self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
                 paths["bootstrap"].write_bytes(b"bootstrap")
 
+                mismatched_alias_hashes = dict(hashes, sanitizer="0" * 64)
+                with patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256",
+                                  mismatched_alias_hashes):
+                    self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
+
                 with patch.object(owner, "ENTRYPOINT", str(paths["runtime"])), \
                         patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_ENTRYPOINT",
                                      paths["runtime"]):
+                    self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
+
+                invalid_alias_paths = dict(paths)
+                invalid_alias_hashes = dict(hashes)
+                invalid_alias_paths["authority"] = paths["runtime"]
+                invalid_alias_hashes["authority"] = hashes["runtime"]
+                with patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS",
+                                  invalid_alias_paths), patch.object(
+                                      owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256",
+                                      invalid_alias_hashes):
+                    self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
+
+                extra_role_alias_paths = dict(paths)
+                extra_role_alias_hashes = dict(hashes)
+                extra_role_alias_paths["bootstrap"] = paths["runtime"]
+                extra_role_alias_hashes["bootstrap"] = hashes["runtime"]
+                with patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS",
+                                  extra_role_alias_paths), patch.object(
+                                      owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256",
+                                      extra_role_alias_hashes):
+                    self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
+
+                extra_alias_paths = dict(paths, helper=paths["bootstrap"])
+                extra_alias_hashes = dict(hashes, helper=hashes["bootstrap"])
+                with patch.object(owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_PATHS",
+                                  extra_alias_paths), patch.object(
+                                      owner, "REVIEWED_INITIAL_SNAPSHOT_SOURCE_SHA256",
+                                      extra_alias_hashes):
                     self.assertFalse(BufferOwnerOAuthClient.initial_snapshot_capability())
 
                 missing_paths = dict(paths)
