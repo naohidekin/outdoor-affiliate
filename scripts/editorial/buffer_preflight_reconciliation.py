@@ -477,8 +477,14 @@ def apply_successor(runtime, manifest, owner_grant):
 
 def _readiness_authorization(runtime, job, old_raw, old):
     from buffer_release_followup import followup_enabled, readiness_authorization
+    from buffer_release_transition import (
+        readiness_authorization as transition_readiness_authorization,
+        transition_enabled,
+    )
     followup = followup_enabled()
-    configured = _release_configuration(require_selected_entrypoint=not followup)
+    transition = transition_enabled()
+    configured = _release_configuration(
+        require_selected_entrypoint=not (followup or transition))
     if configured is None:
         _require((old.get("ownerEvidence") or {}).get("codeSha256") == _code_hashes(),
                  "owner_code_changed")
@@ -507,6 +513,9 @@ def _readiness_authorization(runtime, job, old_raw, old):
     _require(successor["markers"][job["id"]]
              == _exact_marker(runtime, job["id"], bound, require_no_claim=False),
              "successor_authorization")
+    if transition:
+        return transition_readiness_authorization(
+            runtime, job, old_raw, old, successor_raw, successor)
     if followup:
         return readiness_authorization(
             runtime, job, old_raw, old, successor_raw, successor)
@@ -627,7 +636,15 @@ def admission_eligibility(runtime, job):
 def claim(runtime, job, ready):
     _require(ready.get("ready") is True, "not_ready")
     from buffer_release_followup import claim_authorization, followup_enabled
-    if followup_enabled():
+    from buffer_release_transition import (
+        claim_authorization as transition_claim_authorization,
+        transition_enabled,
+    )
+    if transition_enabled():
+        _require(ready.get("manifestSha256")
+                 == fingerprint(transition_claim_authorization(runtime, job)),
+                 "claim_authorization")
+    elif followup_enabled():
         _require(ready.get("manifestSha256")
                  == fingerprint(claim_authorization(runtime, job)),
                  "claim_authorization")

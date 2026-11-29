@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import buffer_preflight_reconciliation as recovery
 import buffer_release_followup as followup
+import buffer_release_transition as transition
 from ledger import canonical, fingerprint
 
 
@@ -123,6 +124,15 @@ class ReconciliationTests(unittest.TestCase):
                                        "REVIEWED_FOLLOWUP_OWNER_FREEZE_RECEIPT_SHA256", None),
                           patch.object(followup, "REVIEWED_FOLLOWUP_ENTRYPOINT", None),
                           patch.object(followup, "REVIEWED_MAIN_SOURCE_MANIFEST_PATH", None)]
+        self.constants.extend([
+            patch.object(transition, "REVIEWED_TRANSITION_DEPENDENCY_PATHS", None),
+            patch.object(transition, "REVIEWED_TRANSITION_DEPENDENCY_RELEASE", None),
+            patch.object(transition, "REVIEWED_TRANSITION_ROOT_FREEZE_PATH", None),
+            patch.object(transition, "REVIEWED_TRANSITION_ROOT_FREEZE_SHA256", None),
+            patch.object(transition, "REVIEWED_TRANSITION_HANDOFF_PATH", None),
+            patch.object(transition, "REVIEWED_TRANSITION_HANDOFF_SHA256", None),
+            patch.object(transition, "REVIEWED_MAIN_SOURCE_MANIFEST_PATH", None),
+        ])
         for item in self.constants:
             item.start()
 
