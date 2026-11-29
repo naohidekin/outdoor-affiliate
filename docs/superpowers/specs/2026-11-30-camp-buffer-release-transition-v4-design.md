@@ -26,6 +26,12 @@ The normalized `coordinationGrant` object contains exactly `reference` and
 `answerSha256`. Its answer is 130 UTF-8 bytes with no final newline. The
 additional raw wrapper binding covers 726 UTF-8 bytes including its final
 newline.
+The hashes are backed by a separate canonical, private, write-once
+`coordination-instruction-proof-v1.json`: exact nine fields, mode 0600,
+non-symlink regular single-link ownership, and an exact wrapper payload whose
+decoded answer equals the separately hashed 130-byte answer. Its reviewed raw
+SHA-256 is included in both the dedicated V4 grant and V4 authorization; the
+private wrapper itself is not embedded in source.
 
 The only accepted config delta from the old Main manifest is adding
 `buffer.initialSnapshotEnabled: true`: removing that key from the current
@@ -40,6 +46,10 @@ When fully armed, base readiness and claim use V4. Apply requires both targets
 unused. Later readiness revalidates only the current target against immutable
 V4 bindings, so valid progress by its sibling does not block it. The existing
 resume-claim filename remains the only one-use claim.
+Public V4 prepare and apply each acquire one nonblocking Runtime lease. Apply
+holds that lease across fresh revalidation and the write-once authorization;
+readiness and claim use only the unlocked validators because their normal
+Runtime caller already owns the lease.
 
 The exact two legacy markers retain their existing no-mode state and eight-call
 workflow even while the global snapshot option is true. V4 never migrates an

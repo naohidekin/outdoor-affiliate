@@ -271,6 +271,45 @@ class ReleaseTransitionTests(followup_fixture.ReleaseFollowupTests):
         self._patch(transition, "EXPECTED_OLD_ROOT_FREEZE_SHA256",
                     hashlib.sha256(self.followup_freeze.read_bytes()).hexdigest())
         self._patch(transition, "EXPECTED_OLD_DEPLOY_COMMIT", "d" * 40)
+        self._install_coordination_proof()
+
+    def _install_coordination_proof(self):
+        answer = "fixture coordination answer"
+        payload = [{"questionItemId": "fixture", "question": "fixture?",
+                    "answer": answer}]
+        raw_message = ("<send_user_message_question_reply>\n"
+                       + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                       + "\n</send_user_message_question_reply>\n")
+        raw_bytes = raw_message.encode("utf-8")
+        answer_bytes = answer.encode("utf-8")
+        proof = {
+            "schemaVersion": 1,
+            "kind": transition.COORDINATION_PROOF_KIND,
+            "reference": transition.COORDINATION_INSTRUCTION,
+            "rawMessage": raw_message,
+            "rawMessageSha256": hashlib.sha256(raw_bytes).hexdigest(),
+            "rawMessageUtf8Bytes": len(raw_bytes),
+            "answer": answer,
+            "answerSha256": hashlib.sha256(answer_bytes).hexdigest(),
+            "answerUtf8Bytes": len(answer_bytes),
+        }
+        path = (self.root / "buffer-preflight-reconciliation" /
+                transition.COORDINATION_PROOF_NAME)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_bytes(canonical(proof).encode())
+        path.chmod(0o600)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self._patch(transition, "COORDINATION_RAW_MESSAGE_SHA256",
+                    proof["rawMessageSha256"])
+        self._patch(transition, "COORDINATION_RAW_MESSAGE_UTF8_BYTES",
+                    proof["rawMessageUtf8Bytes"])
+        self._patch(transition, "COORDINATION_ANSWER_SHA256", proof["answerSha256"])
+        self._patch(transition, "COORDINATION_ANSWER_UTF8_BYTES",
+                    proof["answerUtf8Bytes"])
+        self._patch(transition, "EXPECTED_COORDINATION_PROOF_SHA256", digest)
+        self._patch(transition, "REVIEWED_COORDINATION_PROOF_PATH", path)
+        self._patch(transition, "REVIEWED_COORDINATION_PROOF_SHA256", digest)
+        self.coordination_proof = path
 
     def _ready_v4(self):
         self._prepare_v3_history()
@@ -306,6 +345,8 @@ class ReleaseTransitionTests(followup_fixture.ReleaseFollowupTests):
         }, grant["coordinationGrant"])
         self.assertEqual(transition.COORDINATION_RAW_MESSAGE_SHA256,
                          grant["coordinationRawMessageSha256"])
+        self.assertEqual(hashlib.sha256(self.coordination_proof.read_bytes()).hexdigest(),
+                         grant["coordinationProofSha256"])
         manifest = transition.prepare_release_successor_v4(self.runtime, grant)
         v4_path = (self.root / "buffer-preflight-reconciliation" /
                    transition.TRANSITION_NAME)
@@ -321,6 +362,8 @@ class ReleaseTransitionTests(followup_fixture.ReleaseFollowupTests):
         }, manifest["coordinationGrant"])
         self.assertEqual(transition.COORDINATION_RAW_MESSAGE_SHA256,
                          manifest["coordinationRawMessageSha256"])
+        self.assertEqual(hashlib.sha256(self.coordination_proof.read_bytes()).hexdigest(),
+                         manifest["coordinationProofSha256"])
         self.assertNotIn("coordinationReference", manifest)
         self.assertNotIn("coordinationAnswerSha256", manifest)
         transition.apply_release_successor_v4(self.runtime, manifest, grant)
@@ -409,6 +452,86 @@ class ReleaseTransitionTests(followup_fixture.ReleaseFollowupTests):
         finally:
             fcntl.flock(stream, fcntl.LOCK_UN)
             stream.close()
+
+    def test_v4_apply_holds_one_runtime_lease_and_writes_nothing_when_busy(self):
+        self._prepare_v3_history()
+        self._arm_history()
+        self._install_root_v13()
+        self._install_main_v2()
+        grant = transition.expected_owner_grant()
+        manifest = transition.prepare_release_successor_v4(self.runtime, grant)
+        target = (self.root / "buffer-preflight-reconciliation" /
+                  transition.TRANSITION_NAME)
+        stream = (self.root / "runtime.flock").open("a+")
+        import fcntl
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(ValueError, "runtime_lock"):
+                transition.apply_release_successor_v4(
+                    self.runtime, manifest, grant)
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+            stream.close()
+        self.assertFalse(target.exists() or target.is_symlink())
+
+    def test_public_v4_operator_rejects_symlink_or_public_runtime_lock(self):
+        lock = self.root / "runtime.flock"
+        target = self.root / "alternate-runtime-lock"
+        target.write_text("")
+        target.chmod(0o600)
+        lock.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "runtime_lock"):
+            transition.prepare_release_successor_v4(self.runtime, {})
+        lock.unlink()
+        lock.write_text("")
+        lock.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "runtime_lock"):
+            transition.prepare_release_successor_v4(self.runtime, {})
+
+    def test_coordination_proof_is_canonical_private_and_answer_bound(self):
+        self._prepare_v3_history()
+        self._arm_history()
+        self._install_root_v13()
+        self._install_main_v2()
+        grant = transition.expected_owner_grant()
+        raw = self.coordination_proof.read_bytes()
+        self.coordination_proof.write_bytes(raw + b" ")
+        with self.assertRaisesRegex(ValueError, "coordination_proof"):
+            transition.prepare_release_successor_v4(self.runtime, grant)
+        self.coordination_proof.write_bytes(raw)
+        self.coordination_proof.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "coordination_proof"):
+            transition.prepare_release_successor_v4(self.runtime, grant)
+        self.coordination_proof.chmod(0o600)
+        real = self.coordination_proof.with_suffix(".real")
+        self.coordination_proof.rename(real)
+        self.coordination_proof.symlink_to(real)
+        with self.assertRaisesRegex(ValueError, "coordination_proof"):
+            transition.prepare_release_successor_v4(self.runtime, grant)
+        self.coordination_proof.unlink()
+        real.rename(self.coordination_proof)
+        hardlink = self.coordination_proof.with_suffix(".hardlink")
+        os.link(self.coordination_proof, hardlink)
+        with self.assertRaisesRegex(ValueError, "coordination_proof"):
+            transition.prepare_release_successor_v4(self.runtime, grant)
+        hardlink.unlink()
+        proof = json.loads(raw)
+        proof["answer"] = "different answer"
+        proof["answerUtf8Bytes"] = len(proof["answer"].encode("utf-8"))
+        proof["answerSha256"] = hashlib.sha256(
+            proof["answer"].encode("utf-8")).hexdigest()
+        changed = canonical(proof).encode()
+        self.coordination_proof.write_bytes(changed)
+        digest = hashlib.sha256(changed).hexdigest()
+        with patch.object(transition, "EXPECTED_COORDINATION_PROOF_SHA256", digest), \
+             patch.object(transition, "REVIEWED_COORDINATION_PROOF_SHA256", digest), \
+             patch.object(transition, "COORDINATION_ANSWER_SHA256",
+                          proof["answerSha256"]), \
+             patch.object(transition, "COORDINATION_ANSWER_UTF8_BYTES",
+                          proof["answerUtf8Bytes"]):
+            with self.assertRaisesRegex(ValueError, "coordination_proof"):
+                transition.prepare_release_successor_v4(
+                    self.runtime, transition.expected_owner_grant())
 
     def test_main_manifest_cannot_bind_dirty_tracked_bytes_to_clean_head(self):
         self._prepare_v3_history()

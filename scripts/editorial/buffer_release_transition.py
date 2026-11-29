@@ -20,6 +20,8 @@ TRANSITION_SCOPE = "exact_two_revision_root_v13_main_source_transition_v4"
 TRANSITION_GRANT_KIND = "camp_buffer_release_transition_v4_owner_grant"
 TRANSITION_GRANT_SCOPE = "exact_two_revision_source_transition_only"
 TRANSITION_NAME = "authorization-successor-v4.json"
+COORDINATION_PROOF_KIND = "camp_editorial_coordination_instruction_proof_v1"
+COORDINATION_PROOF_NAME = "coordination-instruction-proof-v1.json"
 MAIN_SOURCE_MANIFEST_KIND = "camp_main_buffer_runtime_source_manifest_v2"
 MAIN_SOURCE_RECEIPT_KIND = "camp_main_buffer_runtime_source_receipt_v2"
 MAIN_SOURCE_MANIFEST_NAME = "main-source-manifest-v2.json"
@@ -53,6 +55,8 @@ EXPECTED_ROOT_HANDOFF_SHA256 = (
     "d4a3da6b38915d050a9126767dbc792e79a38437f56eaf1b0580549881fabc02")
 EXPECTED_ROOT_FREEZE_SHA256 = (
     "f62ea32fc4d0aa4b788aa081eebc9c184a741f1b34016148fd8b0253e91f7726")
+EXPECTED_COORDINATION_PROOF_SHA256 = (
+    "ef3d3089f1c535eb330e902ff39d107e548b963adcab21b2dfa2f3829efaba3f")
 
 # All V4 arming values remain absent until a separately reviewed Main change.
 REVIEWED_TRANSITION_DEPENDENCY_PATHS = None
@@ -62,6 +66,8 @@ REVIEWED_TRANSITION_ROOT_FREEZE_SHA256 = None
 REVIEWED_TRANSITION_HANDOFF_PATH = None
 REVIEWED_TRANSITION_HANDOFF_SHA256 = None
 REVIEWED_MAIN_SOURCE_MANIFEST_PATH = None
+REVIEWED_COORDINATION_PROOF_PATH = None
+REVIEWED_COORDINATION_PROOF_SHA256 = None
 
 MAIN_SOURCE_REQUIRED_PATHS = frozenset({
     "package.json",
@@ -92,11 +98,17 @@ def transition_enabled():
         REVIEWED_TRANSITION_ROOT_FREEZE_SHA256,
         REVIEWED_TRANSITION_HANDOFF_PATH,
         REVIEWED_TRANSITION_HANDOFF_SHA256,
+        REVIEWED_COORDINATION_PROOF_PATH,
+        REVIEWED_COORDINATION_PROOF_SHA256,
         REVIEWED_MAIN_SOURCE_MANIFEST_PATH,
     ))
 
 
 def expected_owner_grant():
+    _require(isinstance(REVIEWED_COORDINATION_PROOF_SHA256, str)
+             and REVIEWED_COORDINATION_PROOF_SHA256
+             == EXPECTED_COORDINATION_PROOF_SHA256,
+             "coordination_proof_review")
     return {"schemaVersion": 1, "kind": TRANSITION_GRANT_KIND,
             "scope": TRANSITION_GRANT_SCOPE,
             "instructionReference": ROOT_OWNER_INSTRUCTION,
@@ -104,13 +116,14 @@ def expected_owner_grant():
             "coordinationGrant": {
                 "reference": COORDINATION_INSTRUCTION,
                 "answerSha256": COORDINATION_ANSWER_SHA256},
-            "coordinationRawMessageSha256": COORDINATION_RAW_MESSAGE_SHA256}
+            "coordinationRawMessageSha256": COORDINATION_RAW_MESSAGE_SHA256,
+            "coordinationProofSha256": REVIEWED_COORDINATION_PROOF_SHA256}
 
 
 def _owner_grant(value):
     fields = {"schemaVersion", "kind", "scope", "instructionReference",
               "instructionSha256", "coordinationGrant",
-              "coordinationRawMessageSha256"}
+              "coordinationRawMessageSha256", "coordinationProofSha256"}
     _require(isinstance(value, dict) and set(value) == fields
              and type(value.get("schemaVersion")) is int
              and value.get("schemaVersion") == 1
@@ -132,6 +145,85 @@ def _safe_bytes(path, reason):
     return raw
 
 
+def _private_bytes(path, reason, *, maximum=32 * 1024):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                     and stat.S_IMODE(info.st_mode) == 0o600
+                     and info.st_uid == os.getuid() and info.st_size <= maximum,
+                     reason)
+            raw = stream.read(maximum + 1)
+    except OSError:
+        raise ValueError("buffer_release_transition_" + reason) from None
+    _require(len(raw) <= maximum, reason)
+    return raw
+
+
+def _coordination_proof(runtime):
+    expected_path = (runtime.root / "buffer-preflight-reconciliation" /
+                     COORDINATION_PROOF_NAME)
+    _require(isinstance(REVIEWED_COORDINATION_PROOF_PATH, Path)
+             and REVIEWED_COORDINATION_PROOF_PATH == expected_path
+             and isinstance(REVIEWED_COORDINATION_PROOF_SHA256, str)
+             and re.fullmatch(r"[a-f0-9]{64}",
+                              REVIEWED_COORDINATION_PROOF_SHA256)
+             and REVIEWED_COORDINATION_PROOF_SHA256
+             == EXPECTED_COORDINATION_PROOF_SHA256,
+             "coordination_proof_review")
+    raw = _private_bytes(REVIEWED_COORDINATION_PROOF_PATH, "coordination_proof")
+    _require(hashlib.sha256(raw).hexdigest()
+             == REVIEWED_COORDINATION_PROOF_SHA256, "coordination_proof_changed")
+    try:
+        proof = json.loads(raw)
+    except (TypeError, ValueError):
+        raise ValueError("buffer_release_transition_coordination_proof_invalid") from None
+    fields = {"schemaVersion", "kind", "reference", "rawMessage",
+              "rawMessageSha256", "rawMessageUtf8Bytes", "answer",
+              "answerSha256", "answerUtf8Bytes"}
+    _require(isinstance(proof, dict) and set(proof) == fields
+             and raw == canonical(proof).encode()
+             and type(proof.get("schemaVersion")) is int
+             and proof.get("schemaVersion") == 1
+             and proof.get("kind") == COORDINATION_PROOF_KIND
+             and proof.get("reference") == COORDINATION_INSTRUCTION
+             and isinstance(proof.get("rawMessage"), str)
+             and isinstance(proof.get("answer"), str),
+             "coordination_proof_invalid")
+    raw_message = proof["rawMessage"].encode("utf-8")
+    answer = proof["answer"].encode("utf-8")
+    _require(type(proof.get("rawMessageUtf8Bytes")) is int
+             and proof["rawMessageUtf8Bytes"] == len(raw_message)
+             == COORDINATION_RAW_MESSAGE_UTF8_BYTES
+             and proof.get("rawMessageSha256")
+             == hashlib.sha256(raw_message).hexdigest()
+             == COORDINATION_RAW_MESSAGE_SHA256
+             and type(proof.get("answerUtf8Bytes")) is int
+             and proof["answerUtf8Bytes"] == len(answer)
+             == COORDINATION_ANSWER_UTF8_BYTES
+             and proof.get("answerSha256")
+             == hashlib.sha256(answer).hexdigest()
+             == COORDINATION_ANSWER_SHA256,
+             "coordination_proof_invalid")
+    prefix = "<send_user_message_question_reply>\n"
+    suffix = "\n</send_user_message_question_reply>\n"
+    message = proof["rawMessage"]
+    _require(message.startswith(prefix) and message.endswith(suffix),
+             "coordination_proof_invalid")
+    try:
+        payload = json.loads(message[len(prefix):-len(suffix)])
+    except (TypeError, ValueError):
+        raise ValueError("buffer_release_transition_coordination_proof_invalid") from None
+    _require(isinstance(payload, list) and len(payload) == 1
+             and isinstance(payload[0], dict)
+             and set(payload[0]) == {"questionItemId", "question", "answer"}
+             and payload[0].get("answer") == proof["answer"],
+             "coordination_proof_invalid")
+    return raw, proof
+
+
 def _json_bytes(path, expected_sha, reason):
     raw = base._bytes(path)
     _require(hashlib.sha256(raw).hexdigest() == expected_sha, reason)
@@ -150,6 +242,8 @@ def _release_configuration():
         REVIEWED_TRANSITION_ROOT_FREEZE_SHA256,
         REVIEWED_TRANSITION_HANDOFF_PATH,
         REVIEWED_TRANSITION_HANDOFF_SHA256,
+        REVIEWED_COORDINATION_PROOF_PATH,
+        REVIEWED_COORDINATION_PROOF_SHA256,
     )
     if all(value is None for value in configured):
         return None
@@ -165,7 +259,12 @@ def _release_configuration():
              and REVIEWED_TRANSITION_HANDOFF_PATH.is_absolute()
              and isinstance(REVIEWED_TRANSITION_HANDOFF_SHA256, str)
              and re.fullmatch(r"[a-f0-9]{64}",
-                              REVIEWED_TRANSITION_HANDOFF_SHA256),
+                              REVIEWED_TRANSITION_HANDOFF_SHA256)
+             and isinstance(REVIEWED_COORDINATION_PROOF_PATH, Path)
+             and REVIEWED_COORDINATION_PROOF_PATH.is_absolute()
+             and isinstance(REVIEWED_COORDINATION_PROOF_SHA256, str)
+             and REVIEWED_COORDINATION_PROOF_SHA256
+             == EXPECTED_COORDINATION_PROOF_SHA256,
              "root_release_review")
     paths = REVIEWED_TRANSITION_DEPENDENCY_PATHS
     release = REVIEWED_TRANSITION_DEPENDENCY_RELEASE
@@ -558,8 +657,18 @@ def _prepare_main_source_receipt_unlocked(runtime):
 @contextmanager
 def _runtime_flock(runtime):
     path = runtime.root / "runtime.flock"
-    _require(not path.is_symlink(), "runtime_lock")
-    stream = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "a+")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+        info = os.fstat(fd)
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                 and stat.S_IMODE(info.st_mode) == 0o600
+                 and info.st_uid == os.getuid(), "runtime_lock")
+    except (OSError, ValueError):
+        if "fd" in locals():
+            os.close(fd)
+        raise ValueError("buffer_release_transition_runtime_lock") from None
+    stream = os.fdopen(fd, "a+")
     try:
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -620,8 +729,11 @@ def _chain(runtime):
 
 
 def _prepare_release_successor_v4(runtime, owner_grant):
+    proof_raw, _proof = _coordination_proof(runtime)
     grant = _owner_grant(owner_grant)
-    paths, release = _release_configuration()
+    configured = _release_configuration()
+    _require(configured is not None, "root_release_review")
+    paths, release = configured
     main_raw, _ = _main_source_receipt(runtime)
     old_raw, old, v2_raw, _v2, history = _chain(runtime)
     markers, operations = _legacy_exact_markers(runtime, old, require_no_claim=True)
@@ -641,6 +753,7 @@ def _prepare_release_successor_v4(runtime, owner_grant):
             "reference": COORDINATION_INSTRUCTION,
             "answerSha256": COORDINATION_ANSWER_SHA256},
         "coordinationRawMessageSha256": COORDINATION_RAW_MESSAGE_SHA256,
+        "coordinationProofSha256": hashlib.sha256(proof_raw).hexdigest(),
         "rootHandoffSha256": EXPECTED_ROOT_HANDOFF_SHA256,
         "rootFreezeSha256": EXPECTED_ROOT_FREEZE_SHA256,
         "mainSourceReceiptSha256": hashlib.sha256(main_raw).hexdigest(),
@@ -650,19 +763,24 @@ def _prepare_release_successor_v4(runtime, owner_grant):
 
 def prepare_release_successor_v4(runtime, owner_grant):
     """Read-only V4 candidate; it never calls Root or a provider."""
-    return _prepare_release_successor_v4(runtime, owner_grant)
+    with _runtime_flock(runtime):
+        return _prepare_release_successor_v4(runtime, owner_grant)
 
 
 def apply_release_successor_v4(runtime, manifest, owner_grant):
-    _require(manifest == _prepare_release_successor_v4(runtime, owner_grant),
-             "state_drift")
-    path = runtime.root / "buffer-preflight-reconciliation" / TRANSITION_NAME
-    base._write_once(path, canonical(manifest).encode())
-    return manifest
+    with _runtime_flock(runtime):
+        _require(manifest == _prepare_release_successor_v4(runtime, owner_grant),
+                 "state_drift")
+        path = runtime.root / "buffer-preflight-reconciliation" / TRANSITION_NAME
+        base._write_once(path, canonical(manifest).encode())
+        return manifest
 
 
 def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
-    _paths, release = _release_configuration()
+    proof_raw, _proof = _coordination_proof(runtime)
+    configured = _release_configuration()
+    _require(configured is not None, "root_release_review")
+    _paths, release = configured
     main_raw, _ = _main_source_receipt(runtime)
     history = _historical_chain(runtime, old_raw, old, v2_raw, v2)
     _require(job.get("id") in base.TARGETS, "target")
@@ -694,6 +812,7 @@ def readiness_authorization(runtime, job, old_raw, old, v2_raw, v2):
             "reference": COORDINATION_INSTRUCTION,
             "answerSha256": COORDINATION_ANSWER_SHA256},
         "coordinationRawMessageSha256": COORDINATION_RAW_MESSAGE_SHA256,
+        "coordinationProofSha256": hashlib.sha256(proof_raw).hexdigest(),
         "rootHandoffSha256": EXPECTED_ROOT_HANDOFF_SHA256,
         "rootFreezeSha256": EXPECTED_ROOT_FREEZE_SHA256,
         "mainSourceReceiptSha256": hashlib.sha256(main_raw).hexdigest(),

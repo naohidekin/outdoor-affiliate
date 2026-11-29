@@ -132,6 +132,8 @@ class ReconciliationTests(unittest.TestCase):
             patch.object(transition, "REVIEWED_TRANSITION_HANDOFF_PATH", None),
             patch.object(transition, "REVIEWED_TRANSITION_HANDOFF_SHA256", None),
             patch.object(transition, "REVIEWED_MAIN_SOURCE_MANIFEST_PATH", None),
+            patch.object(transition, "REVIEWED_COORDINATION_PROOF_PATH", None),
+            patch.object(transition, "REVIEWED_COORDINATION_PROOF_SHA256", None),
         ])
         for item in self.constants:
             item.start()
