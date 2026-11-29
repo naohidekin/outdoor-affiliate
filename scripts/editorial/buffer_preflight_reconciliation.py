@@ -468,7 +468,7 @@ def _readiness_authorization(runtime, job, old_raw, old):
     paths, release = configured
     path = runtime.root / "buffer-preflight-reconciliation" / SUCCESSOR_NAME
     _require(path.is_file(), "owner_successor_missing")
-    _, successor = _read(path)
+    successor_raw, successor = _read(path)
     fields = {"schemaVersion", "kind", "scope", "previousAuthorizationSha256",
               "ownerGrantSha256", "ownerInstructionReference", "ownerFreezeReceiptSha256",
               "markers", "operations", "release"}
@@ -489,6 +489,10 @@ def _readiness_authorization(runtime, job, old_raw, old):
     _require(successor["markers"][job["id"]]
              == _exact_marker(runtime, job["id"], bound, require_no_claim=False),
              "successor_authorization")
+    from buffer_release_followup import followup_enabled, readiness_authorization
+    if followup_enabled():
+        return readiness_authorization(
+            runtime, job, old_raw, old, successor_raw, successor)
     return successor
 
 

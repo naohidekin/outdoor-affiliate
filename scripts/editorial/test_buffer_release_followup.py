@@ -256,17 +256,37 @@ class ReleaseFollowupTests(unittest.TestCase):
 
     def test_valid_v3_uses_existing_claim_once_and_blocks_new_successor_after_claim(self):
         manifest = self._prepare_ready_fixture()
-        old_raw, old, v2_raw, v2 = self._chain()
         job = self.runtime.ledger.get_job(next(iter(base.TARGETS)))
-        authorization = followup.readiness_authorization(
-            self.runtime, job, old_raw, old, v2_raw, v2)
-        ready = {"ready": True, "manifestSha256": fingerprint(authorization)}
+        with sqlite3.connect(self.governor) as db:
+            db.execute("DELETE FROM buffer_work_outbox")
+        self._status(available=8, refresh=False)
+        ready = base.readiness(self.runtime, job, NOW)
+        self.assertTrue(ready["ready"])
+        self.assertEqual(fingerprint(manifest), ready["manifestSha256"])
         base.claim(self.runtime, job, ready)
         with self.assertRaisesRegex(ValueError, "already_applied"):
             base.claim(self.runtime, job, ready)
         with self.assertRaisesRegex(ValueError, "resume_claim_exists"):
             followup.prepare_release_successor_v3(self.runtime, self._grant())
-        self.assertEqual(manifest, authorization)
+
+    def test_parent_readiness_requires_v3_when_followup_is_enabled(self):
+        self._install_v2()
+        self._arm_followup()
+        job = self.runtime.ledger.get_job(next(iter(base.TARGETS)))
+        with self.assertRaisesRegex(ValueError, "followup_missing"):
+            base.readiness(self.runtime, job, NOW)
+
+    def test_parent_readiness_keeps_v2_authorization_when_followup_is_disabled(self):
+        self._install_v2()
+        job = self.runtime.ledger.get_job(next(iter(base.TARGETS)))
+        with sqlite3.connect(self.governor) as db:
+            db.execute("DELETE FROM buffer_work_outbox")
+        self._status(available=8, refresh=False)
+        ready = base.readiness(self.runtime, job, NOW)
+        self.assertTrue(ready["ready"])
+        _, successor = base._read(
+            self.root / "buffer-preflight-reconciliation" / base.SUCCESSOR_NAME)
+        self.assertEqual(fingerprint(successor), ready["manifestSha256"])
 
     def test_wrong_owner_grant_and_partial_configuration_fail_closed(self):
         self._install_v2()
