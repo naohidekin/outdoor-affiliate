@@ -9,23 +9,35 @@ import json
 from datetime import datetime, timedelta, timezone
 import re
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ledger import fingerprint, require, timestamp
 from revisions import ANALYSIS_KIND, validated_context
 from analytics import protected_winner_urls
 from page_intent import validate_page_intent
+from catalog import CatalogError
 
 JST = timezone(timedelta(hours=9))
 MAX_CANDIDATES = 3
 SOURCE_MAX_AGE = timedelta(hours=6)
 CANONICAL_ORIGIN = 'https://camp-gear-lab.com'
 RECOVERY_KIND = 'routine_existing_improvement_recovery_v1'
+SUPERSESSION_KIND = 'routine_existing_improvement_supersession_v1'
 RECOVERY_IMPLEMENTATION = {
     'schemaVersion': 1,
     'analyticsSelectionPolicy': 'winner_excluded_before_top3_v1',
     'ga4ProjectionPolicy': 'selected_gsc_paths_first_v1',
     'preparationPolicy': 'routine_existing_improvement_v1',
 }
+
+
+class SourceVerificationError(ValueError):
+    ALLOWED = {'facts_unverified', 'images_unverified', 'affiliate_unverified',
+               'stale_evidence', 'binding_mismatch', 'gather_failed', 'unknown'}
+
+    def __init__(self, category):
+        super().__init__('source_verification_failed')
+        self.category = category if category in self.ALLOWED else 'unknown'
 
 
 def public_revision_reference(base):
@@ -93,6 +105,32 @@ def _constraints():
             'independentAstraReviewRequired': True}
 
 
+def _feedback_receipt(context):
+    value = context.get('priorPublicationFeedback') if isinstance(context, dict) else None
+    rows = value.get('rows') if isinstance(value, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    if (value.get('causalAttribution') is not False
+            or not re.fullmatch(r'[a-f0-9]{64}', str(value.get('projectionSha256', '')))
+            or value['projectionSha256'] != fingerprint({
+                key: value.get(key) for key in
+                ('summary', 'rows', 'causalAttribution')})
+            or len(rows) > 3):
+        return None
+    urls = [row.get('targetUrl') for row in rows if isinstance(row, dict)]
+    if (len(urls) != len(rows) or any(_canonical_article_url(url) is None for url in urls)
+            or any(row.get('status') != 'postchange_performance_measured'
+                   or (row.get('measurement') or {}).get('status') not in (
+                       'measured_postchange_performance', 'measured_new_content_performance')
+                   or (row.get('measurement') or {}).get('effect') != 'not_causally_attributed'
+                   for row in rows)):
+        return None
+    return {'status': 'observed_postchange',
+            'projectionSha256': value['projectionSha256'],
+            'rowCount': len(rows), 'targetUrls': urls,
+            'causalAttribution': False}
+
+
 def _metric_receipt(context, opportunity, candidates, winners):
     evidence = context['evidence']
     current, ga4 = evidence['current'], evidence['ga4']
@@ -107,7 +145,7 @@ def _metric_receipt(context, opportunity, candidates, winners):
     else:
         intent = validate_page_intent(
             intent, target_url=opportunity.get('url'), period=_period(current))
-    return {
+    result = {
         'sourceId': 'analytics:' + fingerprint(source_projection),
         'collectedAt': context['collectedAt'],
         'currentPeriod': _period(current), 'ga4Period': _period(ga4),
@@ -121,13 +159,18 @@ def _metric_receipt(context, opportunity, candidates, winners):
                 ('sessions', 'engagedSessions', 'keyEvents')},
         'intentEvidence': intent,
     }
+    return result
 
 
-def _analysis_binding(period, rank, url, base, products, metrics, source_proof):
-    return {'kind': ANALYSIS_KIND, 'period': period, 'targetUrl': url, 'rank': rank,
-            'metricsReceipt': metrics, 'sourceProof': source_proof,
-            'baseArticleHash': fingerprint(base),
-            'baseProductsHash': fingerprint(products), 'constraints': _constraints()}
+def _analysis_binding(period, rank, url, base, products, metrics, source_proof,
+                      feedback=None):
+    result = {'kind': ANALYSIS_KIND, 'period': period, 'targetUrl': url, 'rank': rank,
+              'metricsReceipt': metrics, 'sourceProof': source_proof,
+              'baseArticleHash': fingerprint(base),
+              'baseProductsHash': fingerprint(products), 'constraints': _constraints()}
+    if feedback is not None:
+        result['feedbackReceipt'] = copy.deepcopy(feedback)
+    return result
 
 
 def _specification(base, products, analysis):
@@ -160,26 +203,35 @@ def _specification(base, products, analysis):
 
 def _source_proof(gathered, products, now):
     product_ids = [item['id'] for item in products]
-    checks = gathered.get('checks') if isinstance(gathered, dict) else None
-    evidence = (gathered.get('evidence') or {}).get('products') if isinstance(gathered, dict) else None
-    if (gathered.get('blocked') is True or checks != {
-            'facts': True, 'images': True, 'affiliate': True}
+    if not isinstance(gathered, dict):
+        raise SourceVerificationError('unknown')
+    checks = gathered.get('checks')
+    if not isinstance(checks, dict):
+        raise SourceVerificationError('unknown')
+    for key, category in (('facts', 'facts_unverified'),
+                          ('images', 'images_unverified'),
+                          ('affiliate', 'affiliate_unverified')):
+        if checks.get(key) is not True:
+            raise SourceVerificationError(category)
+    evidence = (gathered.get('evidence') or {}).get('products')
+    if (gathered.get('blocked') is True
             or gathered.get('productIds') != product_ids
             or gathered.get('products') != products
             or not isinstance(evidence, list)
             or [item.get('productId') for item in evidence
                 if isinstance(item, dict)] != product_ids):
-        raise ValueError('source_verification_incomplete')
+        raise SourceVerificationError('binding_mismatch')
     observed = []
     for item in evidence:
         if (not isinstance(item, dict) or item.get('facts') is not True
                 or item.get('images') is not True or item.get('affiliate') is not True):
-            raise ValueError('source_verification_incomplete')
+            raise SourceVerificationError('binding_mismatch')
         checked = timestamp(item.get('checkedAt'))
         if checked > now or now - checked > SOURCE_MAX_AGE:
-            raise ValueError('source_verification_stale')
+            raise SourceVerificationError('stale_evidence')
         observed.append(checked)
-    require(observed, 'source verification evidence required')
+    if not observed:
+        raise SourceVerificationError('binding_mismatch')
     receipt_hash = fingerprint(gathered)
     return {'sourceId': 'catalog-gather:' + receipt_hash,
             'receiptHash': receipt_hash, 'checkedAt': min(observed).isoformat(),
@@ -191,6 +243,20 @@ def _source_finish_time(runtime, started_at):
     finished_at = timestamp(clock()) if callable(clock) else started_at
     require(finished_at >= started_at, 'source verification finish precedes attempt')
     return finished_at
+
+
+def _verified_source(runtime, theme, live_catalog, provisional, products, started_at):
+    try:
+        gathered = runtime.catalog.gather_revision(theme, live_catalog, provisional)
+    except CatalogError as error:
+        raise SourceVerificationError('gather_failed') from error
+    except Exception as error:
+        raise SourceVerificationError('unknown') from error
+    try:
+        finished = _source_finish_time(runtime, started_at)
+    except (TypeError, ValueError) as error:
+        raise SourceVerificationError('stale_evidence') from error
+    return _source_proof(gathered, products, finished)
 
 
 def _selection(context, live_catalog, now):
@@ -262,6 +328,17 @@ def _selection(context, live_catalog, now):
                     'invalid product ids')
         except (TypeError, ValueError):
             reasons.append('baseline_snapshot_invalid')
+            continue
+        try:
+            zone = ZoneInfo(current['dateBasis'])
+            period_start = datetime.fromisoformat(current['startDate']).date()
+            latest_change = max(timestamp(base[field]).astimezone(zone).date()
+                                for field in ('updatedAt', 'publishedAt'))
+        except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError):
+            reasons.append('baseline_snapshot_invalid')
+            continue
+        if latest_change >= period_start:
+            reasons.append('target_version_not_fully_observed')
             continue
         if not ids:
             reasons.append('zero_product_article_requires_typed_noncommerce_flow')
@@ -337,21 +414,22 @@ def prepare_existing_update(runtime, analytics_context, live_catalog, *, now=Non
         'checks': {'facts': True, 'images': True, 'affiliate': True}}
     provisional_analysis = _analysis_binding(
         period, selected['rank'], selected['url'], base, products, metrics,
-        provisional_source)
+        provisional_source, _feedback_receipt(analytics_context))
     provisional = validated_context(_specification(base, products, provisional_analysis))
     theme = {'slug': base['slug'], 'title': base['title'],
              'categoryId': base['categoryId'], 'productIds': copy.deepcopy(base['productIds'])}
     try:
-        gathered = runtime.catalog.gather_revision(theme, live_catalog, provisional)
-        proof = _source_proof(gathered, products,
-                              _source_finish_time(runtime, now))
-    except Exception:
+        proof = _verified_source(runtime, theme, live_catalog, provisional,
+                                 products, now)
+    except SourceVerificationError as error:
         hold = dict(planned, status='hold',
-                    sourceHoldReasons=['source_verification_failed'])
+                    sourceHoldReasons=['source_verification_failed'],
+                    sourceFailure={'category': error.category, 'retryable': False})
         return runtime.ledger.complete_existing_improvement_attempt(
             period, input_hash, hold, now=now)
     analysis = _analysis_binding(period, selected['rank'], selected['url'], base,
-                                 products, metrics, proof)
+                                 products, metrics, proof,
+                                 _feedback_receipt(analytics_context))
     specification = _specification(base, products, analysis)
     validated_context(specification)
     queued = dict(planned, status='queued', analysisBinding=analysis,
@@ -443,23 +521,24 @@ def prepare_existing_update_recovery(
         'checks': {'facts': True, 'images': True, 'affiliate': True}}
     provisional_analysis = _analysis_binding(
         period, selected['rank'], selected['url'], base, products, metrics,
-        provisional_source)
+        provisional_source, _feedback_receipt(analytics_context))
     provisional = validated_context(
         _specification(base, products, provisional_analysis))
     theme = {'slug': base['slug'], 'title': base['title'],
              'categoryId': base['categoryId'],
              'productIds': copy.deepcopy(base['productIds'])}
     try:
-        gathered = runtime.catalog.gather_revision(theme, live_catalog, provisional)
-        proof = _source_proof(gathered, products,
-                              _source_finish_time(runtime, now))
-    except Exception:
+        proof = _verified_source(runtime, theme, live_catalog, provisional,
+                                 products, now)
+    except SourceVerificationError as error:
         hold = dict(planned, status='hold',
-                    sourceHoldReasons=['source_verification_failed'])
+                    sourceHoldReasons=['source_verification_failed'],
+                    sourceFailure={'category': error.category, 'retryable': False})
         return runtime.ledger.complete_existing_improvement_recovery_attempt(
             period, input_hash, expected_original_result_hash, hold, now=now)
     analysis = _analysis_binding(period, selected['rank'], selected['url'], base,
-                                 products, metrics, proof)
+                                 products, metrics, proof,
+                                 _feedback_receipt(analytics_context))
     specification = _specification(base, products, analysis)
     validated_context(specification)
     queued = dict(planned, status='queued', analysisBinding=analysis,
@@ -469,3 +548,72 @@ def prepare_existing_update_recovery(
     return runtime.ledger.complete_existing_improvement_recovery_attempt(
         period, input_hash, expected_original_result_hash, queued,
         specification=specification, now=now)
+
+
+def _article_projection(value):
+    require(isinstance(value, dict), 'supersession article required')
+    keys = ('id', 'slug', 'title', 'content', 'excerpt', 'faqs',
+            'productIds', 'categoryId')
+    result = {key: copy.deepcopy(value.get(key)) for key in keys}
+    require(all(result.get(key) is not None for key in
+                ('id', 'slug', 'title', 'content', 'productIds', 'categoryId')),
+            'supersession article incomplete')
+    return result
+
+
+def prepare_existing_improvement_supersession(
+        runtime, live_catalog, *, owner_grant, expected_recovery_result_hash,
+        superseding_job_id, now=None):
+    """Prepare terminal reconciliation; never retries source or calls a model."""
+    now = timestamp(now if now is not None else datetime.now(JST))
+    period = runtime.ledger.production_schedule.period_key(now)
+    require(isinstance(period, str), 'existing improvement period unavailable')
+    recovery = runtime.ledger.existing_improvement_recovery_receipt(period)
+    require(isinstance(recovery, dict)
+            and fingerprint(recovery) == expected_recovery_result_hash,
+            'existing improvement recovery result changed')
+    grant = runtime.ledger.validate_existing_improvement_owner_grant(owner_grant)
+    job = runtime.ledger.get_job(superseding_job_id)
+    articles = live_catalog.get('articles') if isinstance(live_catalog, dict) else None
+    matches = [item for item in articles if isinstance(item, dict)
+               and item.get('id') == recovery.get('selectedId')] \
+        if isinstance(articles, list) else []
+    require(len(matches) == 1 and matches[0].get('status') == 'published',
+            'superseding live article unavailable')
+    current_projection = _article_projection(matches[0])
+    bundle = job.get('bundle') if isinstance(job, dict) else None
+    published_projection = _article_projection(
+        bundle.get('article') if isinstance(bundle, dict) else None)
+    require(current_projection == published_projection,
+            'superseding live article changed')
+    receipt = {
+        'schemaVersion': 1, 'kind': SUPERSESSION_KIND, 'status': 'superseded',
+        'period': period, 'recordedAt': now.isoformat(),
+        'recoveryResultHash': expected_recovery_result_hash,
+        'selectedId': recovery.get('selectedId'),
+        'selectedUrl': recovery.get('selectedUrl'),
+        'supersedingJobId': superseding_job_id,
+        'supersedingRevision': job.get('revision'),
+        'supersedingPublicationAt': (job.get('publication') or {}).get('at'),
+        'articleProjectionHash': fingerprint(current_projection),
+        'closureBasis': 'separately_verified_published_revision',
+        'originalSourceFailureResolution': 'unknown_not_retested',
+        'originalSourceHoldPreserved': True,
+        'ownerGrant': grant,
+    }
+    return runtime.ledger.validate_existing_improvement_supersession(receipt)
+
+
+def apply_existing_improvement_supersession(
+        runtime, live_catalog, manifest, *, now=None):
+    """Record one prepared supersession. Caller must hold runtime.flock."""
+    now = timestamp(now if now is not None else datetime.now(JST))
+    require(isinstance(manifest, dict),
+            'existing improvement supersession manifest required')
+    expected = prepare_existing_improvement_supersession(
+        runtime, live_catalog, owner_grant=manifest.get('ownerGrant'),
+        expected_recovery_result_hash=manifest.get('recoveryResultHash'),
+        superseding_job_id=manifest.get('supersedingJobId'),
+        now=timestamp(manifest.get('recordedAt')))
+    require(expected == manifest, 'existing improvement supersession manifest changed')
+    return runtime.ledger.record_existing_improvement_supersession(manifest, now=now)

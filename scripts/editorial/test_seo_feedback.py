@@ -164,6 +164,27 @@ class SeoFeedbackTests(unittest.TestCase):
             self.assertEqual("waiting", result["measurement"]["status"])
             self.assertNotIn('"clicks": 0', json.dumps(result))
 
+    def test_future_complete_period_is_waiting_not_measurement(self):
+        def future(value):
+            value['evidence']['current'].update(
+                startDate='2026-11-03', endDate='2026-11-30',
+                settledThrough='2026-11-30')
+        result = self.run_assessment(mutate_analytics=future)
+        self.assertEqual('waiting', result['status'])
+        self.assertEqual('complete_gsc_periods_pending', result['reason'])
+        self.assertEqual('waiting', result['measurement']['status'])
+        self.assertNotIn('observedChange', result['measurement'])
+
+    def test_period_ending_today_is_partial_and_waits(self):
+        def partial(value):
+            value['evidence']['current'].update(
+                startDate='2026-11-01', endDate='2026-11-28',
+                settledThrough='2026-11-28')
+        result = self.run_assessment(mutate_analytics=partial)
+        self.assertEqual('waiting', result['status'])
+        self.assertEqual('complete_gsc_periods_pending', result['reason'])
+        self.assertNotIn('observedChange', result['measurement'])
+
     def test_missing_page_or_baseline_waits_and_never_invents_zero(self):
         changes = (lambda value: value["evidence"]["current"].update(pages=[]),
                    lambda value: value["evidence"]["previous"].pop("startDate"))

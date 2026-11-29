@@ -359,6 +359,7 @@ class Ledger:
                 'CREATE TABLE IF NOT EXISTS existing_improvement_results (period TEXT PRIMARY KEY, input_hash TEXT NOT NULL, data TEXT NOT NULL)',
                 'CREATE TABLE IF NOT EXISTS existing_improvement_recovery_attempts (period TEXT PRIMARY KEY, input_hash TEXT NOT NULL, original_result_hash TEXT NOT NULL, data TEXT NOT NULL)',
                 'CREATE TABLE IF NOT EXISTS existing_improvement_recovery_results (period TEXT PRIMARY KEY, input_hash TEXT NOT NULL, original_result_hash TEXT NOT NULL, data TEXT NOT NULL)',
+                'CREATE TABLE IF NOT EXISTS existing_improvement_reconciliations (period TEXT PRIMARY KEY, recovery_result_hash TEXT NOT NULL, data TEXT NOT NULL)',
                 "CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT,'immutable events'); END",
                 "CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'immutable events'); END",
                 "CREATE TRIGGER IF NOT EXISTS existing_improvement_attempts_no_update BEFORE UPDATE ON existing_improvement_attempts BEGIN SELECT RAISE(ABORT,'immutable existing improvement attempts'); END",
@@ -369,6 +370,8 @@ class Ledger:
                 "CREATE TRIGGER IF NOT EXISTS existing_improvement_recovery_attempts_no_delete BEFORE DELETE ON existing_improvement_recovery_attempts BEGIN SELECT RAISE(ABORT,'immutable existing improvement recovery attempts'); END",
                 "CREATE TRIGGER IF NOT EXISTS existing_improvement_recovery_results_no_update BEFORE UPDATE ON existing_improvement_recovery_results BEGIN SELECT RAISE(ABORT,'immutable existing improvement recovery results'); END",
                 "CREATE TRIGGER IF NOT EXISTS existing_improvement_recovery_results_no_delete BEFORE DELETE ON existing_improvement_recovery_results BEGIN SELECT RAISE(ABORT,'immutable existing improvement recovery results'); END",
+                "CREATE TRIGGER IF NOT EXISTS existing_improvement_reconciliations_no_update BEFORE UPDATE ON existing_improvement_reconciliations BEGIN SELECT RAISE(ABORT,'immutable existing improvement reconciliations'); END",
+                "CREATE TRIGGER IF NOT EXISTS existing_improvement_reconciliations_no_delete BEFORE DELETE ON existing_improvement_reconciliations BEGIN SELECT RAISE(ABORT,'immutable existing improvement reconciliations'); END",
             ):
                 db.execute(sql)
             db.execute('INSERT OR IGNORE INTO meta VALUES (?,?)', ('owner_id', owner_id))
@@ -842,11 +845,127 @@ class Ledger:
                     return json.loads(row[0])
         return None
 
+    def existing_improvement_reconciliation_receipt(self, period):
+        require(isinstance(period, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', period),
+                'existing improvement period required')
+        with self._tx() as db:
+            row = db.execute(
+                'SELECT data FROM existing_improvement_reconciliations WHERE period=?',
+                (period,)).fetchone()
+            return json.loads(row[0]) if row is not None else None
+
+    def _validate_existing_improvement_supersession(self, db, receipt):
+        fields = {'schemaVersion', 'kind', 'status', 'period', 'recordedAt',
+                  'recoveryResultHash', 'selectedId', 'selectedUrl',
+                  'supersedingJobId', 'supersedingRevision',
+                  'supersedingPublicationAt', 'articleProjectionHash',
+                  'closureBasis', 'originalSourceFailureResolution',
+                  'originalSourceHoldPreserved', 'ownerGrant'}
+        require(isinstance(receipt, dict) and set(receipt) == fields
+                and receipt['schemaVersion'] == 1
+                and receipt['kind'] == 'routine_existing_improvement_supersession_v1'
+                and receipt['status'] == 'superseded'
+                and receipt['closureBasis'] == 'separately_verified_published_revision'
+                and receipt['originalSourceFailureResolution'] == 'unknown_not_retested'
+                and receipt['originalSourceHoldPreserved'] is True
+                and re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(receipt['period']))
+                and all(re.fullmatch(r'[a-f0-9]{64}', str(receipt[key]))
+                        for key in ('recoveryResultHash', 'supersedingRevision',
+                                    'articleProjectionHash')),
+                'existing improvement supersession receipt invalid')
+        recorded = timestamp(receipt['recordedAt'])
+        verified_grant = self._validate_existing_improvement_owner_grant(
+            receipt['ownerGrant'])
+        require(receipt['ownerGrant'] == verified_grant,
+                'existing improvement supersession owner grant changed')
+        recovery_row = db.execute(
+            'SELECT data FROM existing_improvement_recovery_results WHERE period=?',
+            (receipt['period'],)).fetchone()
+        require(recovery_row is not None, 'existing improvement recovery result missing')
+        recovery = json.loads(recovery_row[0])
+        require(fingerprint(recovery) == receipt['recoveryResultHash']
+                and recovery.get('status') == 'hold'
+                and recovery.get('sourceHoldReasons') == ['source_verification_failed']
+                and recovery.get('revisionJobId') is None
+                and recovery.get('analysisBinding') is None
+                and recovery.get('selectedId') == receipt['selectedId']
+                and recovery.get('selectedUrl') == receipt['selectedUrl'],
+                'existing improvement held recovery changed')
+        job_row = db.execute('SELECT data FROM jobs WHERE id=?',
+                             (receipt['supersedingJobId'],)).fetchone()
+        require(job_row is not None, 'superseding revision missing')
+        job = json.loads(job_row[0])
+        bundle = job.get('bundle')
+        context = job.get('revisionContext') or {}
+        base = context.get('baseArticle') or {}
+        approval = job.get('approval') or {}
+        publication = job.get('publication') or {}
+        readback = publication.get('readback') or {}
+        published = timestamp(publication.get('at'))
+        from revisions import validate_revision_bundle
+        from quality import inspect_bundle
+        require(job.get('stage') in {
+                    'published', 'social_draft', 'social_review', 'social_approved',
+                    'social_scheduled', 'social_posted', 'social_deferred', 'social_rejected'}
+                and fingerprint(bundle) == job.get('revision'),
+                'superseding revision bundle invalid')
+        validate_revision_bundle(job, bundle, require_presentation=False)
+        require(inspect_bundle(bundle).get('passed') is True,
+                'superseding revision source evidence invalid')
+        valid_review(job.get('review'), job.get('revision'), bundle)
+        valid_astra_review(job.get('astraReview'), job.get('revision'))
+        article = bundle.get('article') if isinstance(bundle, dict) else None
+        projection = {key: copy.deepcopy(article.get(key)) for key in
+                      ('id', 'slug', 'title', 'content', 'excerpt', 'faqs',
+                       'productIds', 'categoryId')} if isinstance(article, dict) else None
+        require(job.get('kind') == 'article_revision'
+                and base.get('id') == receipt['selectedId']
+                and job.get('revision') == receipt['supersedingRevision']
+                and approval.get('user_id') == self.owner_id
+                and approval.get('revision') == job['revision']
+                and timestamp(approval.get('at')) <= published
+                and publication.get('verified') is True
+                and publication.get('revision') == job['revision']
+                and publication.get('url') == receipt['selectedUrl']
+                and readback.get('verified') is True
+                and readback.get('fingerprint') == job['revision']
+                and receipt['supersedingPublicationAt'] == publication.get('at')
+                and fingerprint(projection) == receipt['articleProjectionHash']
+                and published > timestamp(recovery.get('attemptedAt'))
+                and recorded >= published,
+                'superseding revision publication invalid')
+        return json.loads(canonical(receipt))
+
+    def validate_existing_improvement_supersession(self, receipt):
+        with self._tx() as db:
+            return self._validate_existing_improvement_supersession(db, receipt)
+
+    def record_existing_improvement_supersession(self, receipt, now=None):
+        now = timestamp(now)
+        with self._tx() as db:
+            value = self._validate_existing_improvement_supersession(db, receipt)
+            require(self.production_schedule.period_key(now) == value['period'],
+                    'existing improvement supersession period changed')
+            saved = db.execute(
+                'SELECT recovery_result_hash,data FROM existing_improvement_reconciliations '
+                'WHERE period=?', (value['period'],)).fetchone()
+            if saved is not None:
+                require(saved[0] == value['recoveryResultHash']
+                        and json.loads(saved[1]) == value,
+                        'existing improvement supersession changed')
+                return json.loads(saved[1])
+            db.execute('INSERT INTO existing_improvement_reconciliations VALUES (?,?,?)',
+                       (value['period'], value['recoveryResultHash'], canonical(value)))
+            self._event(db, value['selectedId'],
+                        'existing_improvement_superseded', value, now)
+            return value
+
     def existing_improvement_receipt(self, period):
         require(isinstance(period, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', period),
                 'existing improvement period required')
         with self._tx() as db:
-            for table in ('existing_improvement_recovery_results',
+            for table in ('existing_improvement_reconciliations',
+                          'existing_improvement_recovery_results',
                           'existing_improvement_recovery_attempts',
                           'existing_improvement_results', 'existing_improvement_attempts'):
                 row = db.execute('SELECT data FROM ' + table + ' WHERE period=?',

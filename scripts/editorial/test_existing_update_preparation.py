@@ -7,10 +7,12 @@ import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from existing_update_preparation import (prepare_existing_update,
                                          prepare_existing_update_recovery,
+                                         prepare_existing_improvement_supersession,
+                                         apply_existing_improvement_supersession,
                                          public_revision_reference)
 from ledger import Ledger, canonical, fingerprint
 from model_budget import ModelBudget
@@ -27,7 +29,7 @@ def article(status='published'):
             'content': '公開済みの本文です。', 'excerpt': '既存記事',
             'productIds': ['product-1'], 'status': status,
             'createdAt': '2026-01-01T00:00:00+09:00',
-            'updatedAt': '2026-11-20T00:00:00+09:00',
+            'updatedAt': '2026-10-01T00:00:00+09:00',
             'publishedAt': '2026-01-02T00:00:00+09:00'}
 
 
@@ -204,6 +206,40 @@ class ExistingUpdatePreparationTests(unittest.TestCase):
         self.assertFalse(intent['causalGuarantee'])
         self.assertEqual('unconnected', intent['serpEvidence']['status'])
 
+    def test_completed_feedback_is_bound_without_causal_attribution(self):
+        metrics = analytics()
+        row = {'jobId': 'revision-prior', 'revision': 'a' * 64,
+               'targetUrl': 'https://camp-gear-lab.com/articles/prior-page',
+               'status': 'postchange_performance_measured',
+               'reason': 'complete_nonoverlapping_page_periods',
+               'workflow': {'status': 'reanalysis_observed'},
+               'measurement': {'status': 'measured_postchange_performance',
+                               'effect': 'not_causally_attributed'},
+               'sourceEvidence': {'auditReceiptSha256': 'b' * 64}}
+        feedback = {
+            'summary': {'postchangePerformanceMeasured': 1}, 'rows': [row],
+            'causalAttribution': False}
+        feedback['projectionSha256'] = fingerprint(feedback)
+        metrics['priorPublicationFeedback'] = feedback
+
+        result = self.prepare(metrics)
+        binding = self.ledger.get_job(result['revisionJobId'])[
+            'revisionContext']['analysisBinding']
+
+        self.assertEqual({'status': 'observed_postchange',
+                          'projectionSha256': feedback['projectionSha256'], 'rowCount': 1,
+                          'targetUrls': [row['targetUrl']],
+                          'causalAttribution': False},
+                         binding['feedbackReceipt'])
+
+    def test_recently_changed_article_waits_for_fully_postchange_metrics(self):
+        live = copy.deepcopy(self.live)
+        live['articles'][0]['updatedAt'] = '2026-10-20T18:00:00+09:00'
+        result = self.prepare(live=live)
+        self.assertEqual('hold', result['status'])
+        self.assertIn('target_version_not_fully_observed', result['sourceHoldReasons'])
+        self.catalog.gather_revision.assert_not_called()
+
     def test_once_per_period_and_same_input_never_repeats_source_call(self):
         first = self.prepare()
         changed = analytics()
@@ -275,6 +311,8 @@ class ExistingUpdatePreparationTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual('hold', first['status'])
         self.assertEqual(['source_verification_failed'], first['sourceHoldReasons'])
+        self.assertEqual({'category': 'unknown', 'retryable': False},
+                         first['sourceFailure'])
         self.assertEqual(1, self.catalog.gather_revision.call_count)
         self.assertNotIn('private source detail', canonical(first))
 
@@ -294,6 +332,7 @@ class ExistingUpdatePreparationTests(unittest.TestCase):
         result = self.prepare()
         self.assertEqual('hold', result['status'])
         self.assertEqual(['source_verification_failed'], result['sourceHoldReasons'])
+        self.assertEqual('stale_evidence', result['sourceFailure']['category'])
 
     def test_source_checked_over_six_hours_before_finish_holds(self):
         self.catalog.now = NOW - timedelta(hours=6, seconds=1)
@@ -458,6 +497,91 @@ class ExistingUpdatePreparationTests(unittest.TestCase):
         with sqlite3.connect(self.ledger.db_path) as db:
             self.assertEqual(0, db.execute(
                 'SELECT COUNT(*) FROM existing_improvement_recovery_attempts').fetchone()[0])
+
+    def test_source_hold_can_only_be_append_only_superseded_by_live_approved_revision(self):
+        empty = analytics()
+        empty['opportunities'] = []
+        original = self.prepare(empty)
+        grant = self.owner_grant('Reconcile the stopped improvement with the approved publication.')
+        self.catalog.failure = ValueError('source unavailable')
+        held = prepare_existing_update_recovery(
+            self.runtime, analytics(), self.live, owner_grant=grant,
+            expected_original_result_hash=fingerprint(original), now=NOW)
+        self.assertEqual(['source_verification_failed'], held['sourceHoldReasons'])
+
+        context = validated_context(self.manual_spec())
+        current = copy.deepcopy(context['baseArticle'])
+        current['content'] = '本人承認後に公開された訂正版です。'
+        current['author'] = 'ギア男'
+        bundle = {'article': copy.deepcopy(current), 'products': [product()],
+                  'images': [], 'brief': {}, 'references': [],
+                  'revisionContext': context}
+        revision = fingerprint(bundle)
+        job_id = 'revision-superseding'
+        job = {'id': job_id, 'kind': 'article_revision', 'stage': 'published',
+               'theme': {'slug': current['slug'], 'productIds': current['productIds']},
+               'revisionContext': context, 'bundle': bundle,
+               'revision': revision,
+               'review': {'score': 8.0, 'passed': True,
+                          'evidence': {key: True for key in
+                                       ('facts', 'images', 'affiliate', 'medical', 'render')},
+                          'polish': {'model': 'gemini-3.8-flash', 'validated': True},
+                          'fingerprint': revision},
+               'astraReview': {'passed': True, 'issues': [], 'reviewedBy': 'Astra',
+                               'evidence': {'independentReview': True},
+                               'fingerprint': revision},
+               'approval': {'user_id': 'owner', 'revision': revision,
+                            'at': (NOW + timedelta(minutes=10)).isoformat()},
+               'publication': {'verified': True, 'revision': revision,
+                               'url': 'https://camp-gear-lab.com/articles/' + current['slug'],
+                               'at': (NOW + timedelta(minutes=20)).isoformat(),
+                               'readback': {'verified': True, 'fingerprint': revision}}}
+        with sqlite3.connect(self.ledger.db_path) as db:
+            db.execute('INSERT INTO jobs VALUES (?,?)', (job_id, canonical(job)))
+        live = {'articles': [current], 'products': [product()]}
+
+        bad_qa = copy.deepcopy(job)
+        bad_qa['astraReview'] = None
+        with sqlite3.connect(self.ledger.db_path) as db:
+            db.execute('UPDATE jobs SET data=? WHERE id=?', (canonical(bad_qa), job_id))
+        with patch('quality.inspect_bundle', return_value={'passed': True}), \
+             self.assertRaisesRegex(ValueError, 'Astra quality review'):
+            prepare_existing_improvement_supersession(
+                self.runtime, live, owner_grant=grant,
+                expected_recovery_result_hash=fingerprint(held),
+                superseding_job_id=job_id, now=NOW + timedelta(minutes=30))
+        with sqlite3.connect(self.ledger.db_path) as db:
+            db.execute('UPDATE jobs SET data=? WHERE id=?', (canonical(job), job_id))
+        with self.assertRaisesRegex(ValueError, 'source evidence invalid'):
+            prepare_existing_improvement_supersession(
+                self.runtime, live, owner_grant=grant,
+                expected_recovery_result_hash=fingerprint(held),
+                superseding_job_id=job_id, now=NOW + timedelta(minutes=30))
+
+        with patch('quality.inspect_bundle', return_value={'passed': True}):
+            manifest = prepare_existing_improvement_supersession(
+                self.runtime, live, owner_grant=grant,
+                expected_recovery_result_hash=fingerprint(held),
+                superseding_job_id=job_id, now=NOW + timedelta(minutes=30))
+            saved = apply_existing_improvement_supersession(
+                self.runtime, live, manifest, now=NOW + timedelta(minutes=31))
+
+        self.assertEqual('superseded', saved['status'])
+        self.assertEqual('separately_verified_published_revision', saved['closureBasis'])
+        self.assertEqual('unknown_not_retested', saved['originalSourceFailureResolution'])
+        self.assertIs(saved['originalSourceHoldPreserved'], True)
+        self.assertEqual(held, self.ledger.existing_improvement_recovery_receipt(held['period']))
+        self.assertEqual(saved, self.ledger.existing_improvement_receipt(held['period']))
+        with sqlite3.connect(self.ledger.db_path) as db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute('UPDATE existing_improvement_reconciliations SET data=?', ('{}',))
+        changed = copy.deepcopy(live)
+        changed['articles'][0]['content'] += ' drift'
+        with self.assertRaisesRegex(ValueError, 'live article changed'):
+            prepare_existing_improvement_supersession(
+                self.runtime, changed, owner_grant=grant,
+                expected_recovery_result_hash=fingerprint(held),
+                superseding_job_id=job_id, now=NOW + timedelta(minutes=30))
 
     def test_recovery_rejects_changed_original_fingerprint(self):
         empty = analytics()

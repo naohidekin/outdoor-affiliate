@@ -302,6 +302,8 @@ def _measurement(analytics, lineage, now):
         if current_period is None:
             return None, "complete_gsc_periods_pending"
         cs, ce, zone = current_period
+        if ce >= now.astimezone(zone).date():
+            return None, "complete_gsc_periods_pending"
         if (current.get("siteUrl") != "https://camp-gear-lab.com/"
                 or current.get("country") not in ("jpn", "JPN")
                 or current.get("searchType") != "web"):
@@ -323,6 +325,8 @@ def _measurement(analytics, lineage, now):
     if current_period is None:
         return None, "complete_gsc_periods_pending"
     cs, ce, zone = current_period
+    if ce >= now.astimezone(zone).date():
+        return None, "complete_gsc_periods_pending"
     if (current.get("siteUrl") != "https://camp-gear-lab.com/"
             or current.get("country") not in ("jpn", "JPN") or current.get("searchType") != "web"):
         return None, "periods_not_comparable"

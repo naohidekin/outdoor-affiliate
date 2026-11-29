@@ -1,13 +1,15 @@
 """Offline runtime/report integration; no model or external-service calls."""
 import json
 import copy
-from unittest.mock import Mock
+import sqlite3
+from unittest.mock import Mock, patch
 import unittest
 
 from analytics import _context
 from test_analytics import snapshot, NOW
 import test_runtime
 from seo_feedback import build_feedback
+from ledger import canonical, fingerprint
 from test_seo_feedback import (NOW as FEEDBACK_NOW, OWNER,
                                analytics as feedback_analytics, job, receipts)
 
@@ -25,6 +27,29 @@ class SeoFeedbackRuntimeTests(unittest.TestCase):
         context = _context(value, NOW)
         self.runtime.analytics.load_context = Mock(return_value=context)
         return context
+
+    def install_measured_feedback(self, waiting_rows=None):
+        value = job()
+        value['approval']['user_id'] = 'U'
+        receipts(self.runtime.root, value)
+        with sqlite3.connect(self.runtime.ledger.db_path) as db:
+            db.execute('INSERT INTO jobs VALUES (?,?)', (value['id'], canonical(value)))
+        metrics = feedback_analytics()
+        self.runtime.analytics.load_context = Mock(return_value=metrics)
+        self.runtime.clock = Mock(return_value=FEEDBACK_NOW)
+        measured = build_feedback([value], self.runtime.root, metrics, FEEDBACK_NOW,
+                                  owner_id='U')['planningRows'][0]
+        rows = list(waiting_rows or [])
+        semantic = {'schemaVersion': 1,
+                    'summary': {'postchangePerformanceMeasured': 1,
+                                'measurementWaiting': len(rows)},
+                    'rows': rows, 'planningRows': [measured]}
+        saved = {**semantic, 'generatedAt': FEEDBACK_NOW.isoformat(),
+                 'semanticSha256': fingerprint(semantic)}
+        path = self.runtime.root / 'seo-feedback/latest.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(saved))
+        return metrics, measured
 
     def test_refresh_is_program_only_and_unchanged_evidence_is_not_rewritten(self):
         context = self.prepare()
@@ -52,6 +77,8 @@ class SeoFeedbackRuntimeTests(unittest.TestCase):
         handed = self.runtime._analytics_context()
         self.assertEqual([], handed['priorPublicationFeedback']['rows'])
         self.assertFalse(handed['priorPublicationFeedback']['causalAttribution'])
+        self.assertRegex(handed['priorPublicationFeedback']['projectionSha256'],
+                         r'^[a-f0-9]{64}$')
         self.assertEqual(context['evidence'], handed['evidence'])
         self.assertEqual([], self.runtime.ledger.list_jobs())
 
@@ -136,26 +163,85 @@ class SeoFeedbackRuntimeTests(unittest.TestCase):
                     'status': 'waiting', 'reason': 'page_measurement_missing',
                     'workflow': {'status': 'publication_observed'},
                     'measurement': {'status': 'waiting'}, 'sourceEvidence': {}}
-                   for index in range(3)]
-        measured = {'jobId': 'measured', 'revision': 'b' * 64,
-                    'targetUrl': 'https://camp-gear-lab.com/articles/measured',
-                    'status': 'postchange_performance_measured',
-                    'reason': 'complete_nonoverlapping_page_periods',
-                    'workflow': {'status': 'reanalysis_observed'},
-                    'measurement': {'status': 'measured_postchange_performance',
-                                    'effect': 'not_causally_attributed'},
-                    'sourceEvidence': {}}
+                   for index in range(10)]
+        self.prepare()
+        _, measured = self.install_measured_feedback(waiting)
+
+        handed = self.runtime._analytics_context()
+
+        self.assertEqual([measured['jobId']], [row['jobId'] for row in
+                                               handed['priorPublicationFeedback']['rows']])
+        self.assertFalse(handed['priorPublicationFeedback']['causalAttribution'])
+
+    def test_changed_measured_row_with_rehashed_file_is_not_planning_evidence(self):
+        self.prepare()
+        _, measured = self.install_measured_feedback()
+        path = self.runtime.root / 'seo-feedback/latest.json'
+        value = json.loads(path.read_text())
+        value['planningRows'][0]['sourceEvidence']['analyticsCurrentSha256'] = '0' * 64
+        semantic = {key: value[key] for key in
+                    ('schemaVersion', 'summary', 'rows', 'planningRows')}
+        value['semanticSha256'] = fingerprint(semantic)
+        path.write_text(json.dumps(value))
+
+        handed = self.runtime._analytics_context()
+
+        self.assertEqual([], handed['priorPublicationFeedback']['rows'])
+        self.assertNotEqual(value['planningRows'][0], measured)
+
+    def test_old_revision_feedback_is_not_planning_evidence(self):
+        self.prepare()
+        self.install_measured_feedback()
+        path = self.runtime.root / 'seo-feedback/latest.json'
+        value = json.loads(path.read_text())
+        value['planningRows'][0]['revision'] = '0' * 64
+        semantic = {key: value[key] for key in
+                    ('schemaVersion', 'summary', 'rows', 'planningRows')}
+        value['semanticSha256'] = fingerprint(semantic)
+        path.write_text(json.dumps(value))
+
+        handed = self.runtime._analytics_context()
+
+        self.assertEqual([], handed['priorPublicationFeedback']['rows'])
+
+    def test_waiting_planning_rows_never_become_next_proposal_evidence(self):
+        waiting = {'jobId': 'waiting', 'revision': 'a' * 64,
+                   'targetUrl': 'https://camp-gear-lab.com/articles/waiting',
+                   'status': 'waiting', 'reason': 'after_period_includes_prepublication',
+                   'workflow': {'status': 'reanalysis_observed'},
+                   'measurement': {'status': 'waiting'}, 'sourceEvidence': {}}
         path = self.runtime.root / 'seo-feedback/latest.json'
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({'summary': {}, 'rows': waiting + [measured],
-                                    'planningRows': [measured]}))
+        semantic = {'schemaVersion': 1, 'summary': {'measurementWaiting': 1},
+                    'rows': [waiting], 'planningRows': [waiting]}
+        path.write_text(json.dumps({**semantic,
+                                    'semanticSha256': fingerprint(semantic)}))
         self.prepare()
 
         handed = self.runtime._analytics_context()
 
-        self.assertEqual(['measured'], [row['jobId'] for row in
-                                        handed['priorPublicationFeedback']['rows']])
+        self.assertEqual([], handed['priorPublicationFeedback']['rows'])
         self.assertFalse(handed['priorPublicationFeedback']['causalAttribution'])
+
+    def test_existing_improvement_receives_completed_feedback_without_model_call(self):
+        self.prepare()
+        context, measured = self.install_measured_feedback()
+        self.runtime.config['existingImprovementsEnabled'] = True
+        now = FEEDBACK_NOW
+        schedule = self.runtime.ledger.production_schedule
+        with patch.object(schedule, 'is_due', return_value=True), \
+             patch.object(schedule, 'period_key', return_value='2026-10-30'), \
+             patch('runtime.daily_metrics_due', return_value=True), \
+             patch('daily_metrics.require_fresh_daily_metrics'), \
+             patch('existing_update_preparation.prepare_existing_update',
+                   return_value={'status': 'hold'}) as prepare:
+            result = self.runtime._prepare_existing_improvement(now)
+
+        self.assertEqual({'status': 'hold'}, result)
+        handed = prepare.call_args.args[1]
+        self.assertEqual([measured['jobId']], [row['jobId'] for row in
+                                               handed['priorPublicationFeedback']['rows']])
+        self.assertEqual(context['evidence'], handed['evidence'])
 
 
 if __name__ == '__main__':

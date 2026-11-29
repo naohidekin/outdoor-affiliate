@@ -20,9 +20,11 @@ ANALYSIS_KIND = 'routine_existing_improvement_v1'
 
 
 def _analysis_binding(value, base, products):
-    require(isinstance(value, dict) and set(value) == {
+    binding_fields = {
         'kind', 'period', 'targetUrl', 'rank', 'metricsReceipt', 'sourceProof',
-        'baseArticleHash', 'baseProductsHash', 'constraints'},
+        'baseArticleHash', 'baseProductsHash', 'constraints'}
+    require(isinstance(value, dict) and set(value) in (
+        binding_fields, binding_fields | {'feedbackReceipt'}),
         'routine analysis binding invalid')
     require(value['kind'] == ANALYSIS_KIND
             and isinstance(value['period'], str)
@@ -68,6 +70,22 @@ def _analysis_binding(value, base, products):
             'siteUrl': 'https://camp-gear-lab.com/',
             'country': 'jpn', 'searchType': 'web'},
             'routine observation scope invalid')
+    if 'feedbackReceipt' in value:
+        feedback = value['feedbackReceipt']
+        require(isinstance(feedback, dict) and set(feedback) == {
+                    'status', 'projectionSha256', 'rowCount', 'targetUrls',
+                    'causalAttribution'}
+                and feedback['status'] == 'observed_postchange'
+                and isinstance(feedback['projectionSha256'], str)
+                and re.fullmatch(r'[a-f0-9]{64}', feedback['projectionSha256'])
+                and type(feedback['rowCount']) is int
+                and feedback['rowCount'] == len(feedback['targetUrls'])
+                and 1 <= feedback['rowCount'] <= 3
+                and feedback['causalAttribution'] is False
+                and all(isinstance(url, str) and re.fullmatch(
+                    r'https://camp-gear-lab\.com/articles/[a-z0-9]+(?:-[a-z0-9]+)*', url)
+                        for url in feedback['targetUrls']),
+                'routine feedback receipt invalid')
     gsc, ga4 = metrics['gsc'], metrics['ga4']
     require(isinstance(gsc, dict) and set(gsc) == {
         'clicks', 'impressions', 'ctr', 'position', 'metricScope'}

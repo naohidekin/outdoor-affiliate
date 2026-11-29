@@ -16,7 +16,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from ledger import (Ledger, canonical, fingerprint, valid_review, valid_astra_review, valid_social_mode,
+from ledger import (Ledger, canonical, fingerprint, timestamp, valid_review, valid_astra_review, valid_social_mode,
                     valid_social_images, valid_image_refresh, owned_article_social_image,
                     REFRESH_NOTICE)
 from models import Models, ARTICLE_LENGTHS, article_review_schema
@@ -186,25 +186,67 @@ class Runtime:
         if self.execution_policy is not None and self.execution_policy.suspended:
             raise ValueError('execution_suspended')
 
+    def _attach_prior_publication_feedback(self, context, now=None):
+        """Attach completed observations; waiting rows never become planning evidence."""
+        from reporting import read_snapshot
+        from seo_feedback import _measurement_analytics, assess
+        now = timestamp(now if now is not None else self.clock())
+        feedback = read_snapshot(self.root / 'seo-feedback' / 'latest.json')
+        if not isinstance(feedback, dict) or not isinstance(feedback.get('rows'), list):
+            return context
+        semantic = {key: feedback.get(key) for key in
+                    ('schemaVersion', 'summary', 'rows', 'planningRows')}
+        if (feedback.get('schemaVersion') != 1
+                or feedback.get('semanticSha256') != fingerprint(semantic)):
+            return context
+        rows = []
+        for row in feedback.get('planningRows', []):
+            if (not isinstance(row, dict)
+                    or row.get('status') != 'postchange_performance_measured'
+                    or (row.get('measurement') or {}).get('status') not in (
+                        'measured_postchange_performance',
+                        'measured_new_content_performance')):
+                continue
+            try:
+                job = self.ledger.get_job(row.get('jobId'))
+            except (KeyError, ValueError):
+                continue
+            publication = job.get('publication') or {}
+            readback = publication.get('readback') or {}
+            if (job.get('revision') != row.get('revision')
+                    or publication.get('verified') is not True
+                    or publication.get('revision') != row.get('revision')
+                    or readback.get('verified') is not True
+                    or readback.get('fingerprint') != row.get('revision')):
+                continue
+            raw = (read_snapshot(Path(self.config['seoStateRoot']) / 'metrics' / 'latest.json')
+                   if self.config.get('seoStateRoot') else None)
+            measured_context = _measurement_analytics(
+                [job], raw, context, self.ledger.owner_id, now)
+            if assess(job, self.root, measured_context,
+                      self.ledger.owner_id, now) != row:
+                continue
+            rows.append(row)
+            if len(rows) == 3:
+                break
+        projection = {
+            'summary': feedback.get('summary'),
+            'rows': [{key: row.get(key) for key in
+                      ('jobId', 'revision', 'targetUrl', 'status', 'reason',
+                       'workflow', 'measurement', 'sourceEvidence')}
+                     for row in rows],
+            'causalAttribution': False,
+        }
+        projection['projectionSha256'] = fingerprint(projection)
+        context['priorPublicationFeedback'] = projection
+        return context
+
     def _analytics_context(self):
         self._require_running()
         context = self.analytics.load_context()
         # Deterministic feedback is evidence for the next planning call, never an
         # approval or a reason to launch another manager on unchanged metrics.
-        from reporting import read_snapshot
-        feedback = read_snapshot(self.root / 'seo-feedback' / 'latest.json')
-        if isinstance(feedback, dict) and isinstance(feedback.get('rows'), list):
-            planning_rows = (feedback['planningRows']
-                             if isinstance(feedback.get('planningRows'), list)
-                             else feedback['rows'])
-            context['priorPublicationFeedback'] = {
-                'summary': feedback.get('summary'),
-                'rows': [{key: row.get(key) for key in
-                          ('jobId', 'revision', 'targetUrl', 'status', 'reason',
-                           'workflow', 'measurement', 'sourceEvidence')}
-                         for row in planning_rows[:3] if isinstance(row, dict)],
-                'causalAttribution': False,
-            }
+        context = self._attach_prior_publication_feedback(context)
         if self.config.get('seoStateRoot'):
             # Export a separate, bounded input for Astra. Never replace the SEO
             # backlog, experiment queue or canonical metrics snapshot.
@@ -2458,7 +2500,9 @@ class Runtime:
         except ValueError:
             return {'status': 'waiting_daily_metrics'}
         from existing_update_preparation import prepare_existing_update
-        return prepare_existing_update(self, self.analytics.load_context(now=now),
+        context = self._attach_prior_publication_feedback(
+            self.analytics.load_context(now=now), now)
+        return prepare_existing_update(self, context,
                                        self.catalog.catalog(), now=now)
 
     def tick(self):
