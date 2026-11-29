@@ -2500,8 +2500,9 @@ class Runtime:
         except ValueError:
             return {'status': 'waiting_daily_metrics'}
         from existing_update_preparation import prepare_existing_update
-        context = self._attach_prior_publication_feedback(
-            self.analytics.load_context(now=now), now)
+        context = self.analytics.load_context(now=now)
+        self._refresh_seo_feedback(self.ledger.list_jobs(), context, now)
+        context = self._attach_prior_publication_feedback(context, now)
         return prepare_existing_update(self, context,
                                        self.catalog.catalog(), now=now)
 

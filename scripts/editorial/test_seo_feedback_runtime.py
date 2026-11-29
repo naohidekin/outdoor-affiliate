@@ -226,6 +226,14 @@ class SeoFeedbackRuntimeTests(unittest.TestCase):
     def test_existing_improvement_receives_completed_feedback_without_model_call(self):
         self.prepare()
         context, measured = self.install_measured_feedback()
+        old_semantic = json.loads((self.runtime.root /
+                                   'seo-feedback/latest.json').read_text())[
+                                       'semanticSha256']
+        fresh = copy.deepcopy(context)
+        current = fresh['evidence']['current']
+        current['summary'].update(clicks=8, impressions=160, ctr=.05)
+        current['pages'][0].update(clicks=8, impressions=160, ctr=.05)
+        self.runtime.analytics.load_context = Mock(return_value=fresh)
         self.runtime.config['existingImprovementsEnabled'] = True
         now = FEEDBACK_NOW
         schedule = self.runtime.ledger.production_schedule
@@ -241,7 +249,13 @@ class SeoFeedbackRuntimeTests(unittest.TestCase):
         handed = prepare.call_args.args[1]
         self.assertEqual([measured['jobId']], [row['jobId'] for row in
                                                handed['priorPublicationFeedback']['rows']])
-        self.assertEqual(context['evidence'], handed['evidence'])
+        measurement = handed['priorPublicationFeedback']['rows'][0]['measurement']
+        self.assertEqual(6, measurement['observedChange']['clicks'])
+        self.assertEqual(fresh['evidence'], handed['evidence'])
+        refreshed = json.loads((self.runtime.root /
+                                'seo-feedback/latest.json').read_text())
+        self.assertNotEqual(old_semantic, refreshed['semanticSha256'])
+        self.runtime.analytics.load_context.assert_called_once_with(now=now)
 
 
 if __name__ == '__main__':

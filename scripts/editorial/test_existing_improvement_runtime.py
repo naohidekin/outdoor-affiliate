@@ -19,6 +19,7 @@ class ExistingImprovementRuntimeTests(unittest.TestCase):
 
     def _enable(self):
         self.runtime.config['existingImprovementsEnabled'] = True
+        self.runtime.config['seoStateRoot'] = str(self.runtime.root / 'seo-state')
         self.runtime.clock = Mock(return_value=NOW)
 
     def test_disabled_hook_does_not_read_metrics_or_full_catalog(self):
@@ -35,7 +36,9 @@ class ExistingImprovementRuntimeTests(unittest.TestCase):
         context['opportunities'] = []
         self.runtime.analytics.load_context = Mock(return_value=context)
         self.runtime.catalog.catalog = Mock(return_value=self.live)
-        with patch('runtime.daily_metrics_due', return_value=True), \
+        with patch.object(self.runtime, '_refresh_seo_feedback',
+                          wraps=self.runtime._refresh_seo_feedback) as refresh, \
+                patch('runtime.daily_metrics_due', return_value=True), \
                 patch('daily_metrics.require_fresh_daily_metrics'):
             first = self.runtime._prepare_existing_improvement(NOW)
             second = self.runtime._prepare_existing_improvement(NOW)
@@ -44,6 +47,7 @@ class ExistingImprovementRuntimeTests(unittest.TestCase):
         self.assertIn('no_eligible_growth_candidate', first['sourceHoldReasons'])
         self.runtime.analytics.load_context.assert_called_once()
         self.runtime.catalog.catalog.assert_called_once()
+        refresh.assert_called_once()
         self.assertEqual([], self.runtime.ledger.list_jobs())
 
     def test_normal_hook_never_activates_recovery_after_analytics_changes(self):
