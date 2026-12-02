@@ -90,13 +90,15 @@ test('stale baselines, missing xmin, existing article identity and affected over
 });
 
 test('changed Amazon variant refuses old ASIN, URL or contextual size in affected prose and FAQ before writes',async t=>{
- for(const mode of ['asin','url-in-faq','color-size']) {
+ for(const mode of ['asin','url-in-faq','color-size','same-table-row','wrapped-prose']) {
   const h=harness(t,{count:1}),{id,old}=downCorrection(h);
   const article={id:'article-42e59288744a55545f896d2d',slug:'montbell-light-alpine-down-parka-1101606-guide',
    status:'published',category_id:'down',product_ids:[id],content:'現行ガイド本文',faqs:[]};
   if(mode==='asin')article.content+=' '+old.amazonUrl.split('/').at(-1);
   if(mode==='url-in-faq')article.faqs=[{question:'購入先は？',answer:old.amazonUrl}];
   if(mode==='color-size')article.content+=' Amazon候補はSTBL/Lです。';
+  if(mode==='same-table-row')article.content+='\n| Amazon | 初期選択 | Lサイズ |';
+  if(mode==='wrapped-prose')article.content+=' Amazonの固定表示は\nLサイズです。';
   h.deps.db.findProductArticles=async()=>[article];
   await assert.rejects(execute(h.input,h.deps),/obsolete product reference/);
   assert.deepEqual(h.state.writes,[]);
@@ -131,7 +133,8 @@ test('read-only corrected readiness separates affected-guide waiting from unavai
  ready.state.products=[{...productRow(bound.next),xmin:'20'}];
  ready.deps.db.findProductArticles=async()=>[{id:'article-42e59288744a55545f896d2d',
   slug:'montbell-light-alpine-down-parka-1101606-guide',status:'published',category_id:'down',product_ids:[bound.id],
-  content:'AmazonはSTBL/XL、ASINはB0G46MCKSQ。',faqs:[]}];
+  content:'| 楽天市場 | カラー・サイズ選択式 | 5色・S/M/L/XL（選択式） |\n'+
+   '| Amazon | 初期選択で確認した固定表示 | ダークグレー(STBL)・XL |',faqs:[]}];
  const passed=await execute({...ready.input,action:'check-corrected'},ready.deps);
  assert.equal(passed.ready,true);assert.match(passed.scopeHash,/^[a-f0-9]{64}$/);
  assert.deepEqual(ready.state.writes,[]);assert.equal(fs.existsSync(path.join(ready.root,'journal')),false);

@@ -70,7 +70,11 @@ function variantLiteral(text,color,size) {
     if(new RegExp(pair,'iu').test(text))return true;
   }
   const sized=`${token(size)}(?:サイズ)?`;
-  return new RegExp(`Amazon[\\s\\S]{0,40}${sized}|${sized}[\\s\\S]{0,40}Amazon`,'iu').test(text);
+  const nearbyAmazon=new RegExp(`Amazon[\\s\\S]{0,40}${sized}|${sized}[\\s\\S]{0,40}Amazon`,'iu');
+  // Each Markdown table row is a separate merchant's statement. Preserve
+  // multiline prose matching while preventing a match across table rows.
+  const scopes=text.split(/(^[ \t]*\|[^\r\n]*)/m);
+  return scopes.some(scope=>nearbyAmazon.test(scope));
 }
 function checkAffectedProductReferences(rows,before,after,patches) {
   const impacts=[];
