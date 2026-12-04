@@ -71,6 +71,14 @@ class EarlyGscObservationTests(unittest.TestCase):
             with self.subTest(settlement=settlement):
                 self.assert_wait(self.plan([published()], settlement=settlement), reason)
 
+    def test_out_of_scope_url_does_not_consume_candidate_capacity(self):
+        valid = published()
+        other = published('external', at='2026-11-01T04:30:00Z')
+        other['publication']['url'] = 'https://elsewhere.example/articles/stove'
+        plan = self.plan([other, valid])
+        self.assertEqual(['stove'], [target.job_id for target in plan.due])
+        self.assertEqual(['verified_publication_invalid'], [item.reason for item in plan.decisions])
+
     def test_requires_exact_successful_audit(self):
         job = published()
         key, audit = audit_for(job)

@@ -146,10 +146,8 @@ def collect_daily_metrics(config, env, *, now=None, runner=subprocess.run):
                 'reason': 'daily_metrics_collection_failed'}
 
 
-def require_fresh_daily_metrics(config, now=None):
-    """Fail closed only when the caller is about to start new research."""
-    if config.get('dailyMetricsEnabled') is not True:
-        return {'status': 'disabled'}
+def read_fresh_daily_metrics(config, now):
+    """Return the same snapshot that was verified against the daily receipt."""
     now = _now(now)
     marker = _marker(config, now)
     try:
@@ -164,5 +162,14 @@ def require_fresh_daily_metrics(config, now=None):
             raise ValueError()
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
         raise ValueError('daily_metrics_not_fresh') from None
+    return snapshot
+
+
+def require_fresh_daily_metrics(config, now=None):
+    """Fail closed only when the caller is about to start new research."""
+    if config.get('dailyMetricsEnabled') is not True:
+        return {'status': 'disabled'}
+    now = _now(now)
+    snapshot = read_fresh_daily_metrics(config, now)
     return {'status': 'fresh', 'day': now.date().isoformat(),
             'currentEnd': snapshot['current']['endDate']}

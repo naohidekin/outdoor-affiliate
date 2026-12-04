@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import Enum
+import re
 from typing import AbstractSet, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
@@ -11,10 +12,12 @@ from publication_selection import latest_published_jobs
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 MAX_DUE = 3
+ARTICLE_URL = re.compile(r"https://camp-gear-lab\.com/articles/[a-z0-9-]+")
 
 
 class SettlementProvenance(Enum):
     PROVIDER_REPORTED = "provider_reported"
+    FINAL_DAILY_ROWS_REQUIRED = "final_daily_rows_required"
     FALLBACK = "fallback"
 
 
@@ -75,7 +78,8 @@ def _settlement_wait(settlement, today, end_date):
         return "waiting_full_pacific_window"
     if settlement is None:
         return "waiting_provider_settlement"
-    if settlement.provenance is not SettlementProvenance.PROVIDER_REPORTED:
+    if settlement.provenance not in (SettlementProvenance.PROVIDER_REPORTED,
+                                     SettlementProvenance.FINAL_DAILY_ROWS_REQUIRED):
         return "waiting_provider_reported_settlement"
     if type(settlement.settled_through) is not date or settlement.settled_through >= today:
         return "provider_settlement_invalid"
@@ -116,7 +120,7 @@ def plan_early_gsc_observations(
     for job in current:
         publication = job["publication"]
         job_id, revision = job.get("id"), job.get("revision")
-        if not job_id or not revision or not publication["url"].startswith("https://"):
+        if not job_id or not revision or not ARTICLE_URL.fullmatch(publication["url"]):
             decisions.append(Decision(job_id, revision, "verified_publication_invalid"))
             continue
         if (job_id, revision) in receipted_targets:

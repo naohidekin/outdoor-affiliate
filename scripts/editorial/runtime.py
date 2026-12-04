@@ -256,6 +256,11 @@ class Runtime:
         # Deterministic feedback is evidence for the next planning call, never an
         # approval or a reason to launch another manager on unchanged metrics.
         context = self._attach_prior_publication_feedback(context)
+        if self.config.get('earlyGscObservationEnabled') is True:
+            from early_gsc_runtime import early_gsc_planning_evidence
+            early = early_gsc_planning_evidence(self.ledger.list_jobs(), self.root, self.clock())
+            if early['rows']:
+                context['earlyPublicationSearchObservation'] = early
         if self.config.get('seoStateRoot'):
             # Export a separate, bounded input for Astra. Never replace the SEO
             # backlog, experiment queue or canonical metrics snapshot.
@@ -609,6 +614,9 @@ class Runtime:
                 brandComparisonReadiness=('multiple_catalog_brands_available' if len(apparel_brands) >= 2
                                          else 'insufficient_apparel_brand_coverage'),
                 qualification='planning_inventory_only_final_primary_image_and_merchant_checks_still_required')
+        if analytics.get('earlyPublicationSearchObservation'):
+            result['instructions'] += (' Use earlyPublicationSearchObservation only as contextual exposure '
+                'for matching URLs. It supplies neither a before/after comparison nor topic demand evidence IDs.')
         return result
 
     @staticmethod
@@ -2525,6 +2533,13 @@ class Runtime:
             daily_metrics = collect_daily_metrics(self.config, self.env, now=now)
         except Exception:
             daily_metrics = {'status': 'failed', 'reason': 'daily_metrics_collection_failed'}
+        early_gsc = {'status': 'disabled'}
+        if self.config.get('earlyGscObservationEnabled') is True:
+            try:
+                from early_gsc_runtime import collect_early_gsc
+                early_gsc = collect_early_gsc(self.config, self.env, self.ledger.list_jobs(), self.root, now)
+            except Exception:
+                early_gsc = {'status': 'requires_reconciliation'}
         try:
             existing_improvement = self._prepare_existing_improvement(now)
         except Exception:
@@ -2751,6 +2766,7 @@ class Runtime:
         result = {'status': 'attention' if audit_attention or report_attention or any(r.get('status') == 'attention' for r in results) else 'completed',
                   'at': stamp(), 'decisions': decisions, 'results': results,
                   'dailyMetrics': daily_metrics,
+                  'earlyGscObservation': early_gsc,
                   'existingImprovement': existing_improvement,
                   'seoFeedback': seo_feedback,
                   'articles': [dict({k: j[k] for k in ('id', 'theme', 'stage', 'revision', 'error')},

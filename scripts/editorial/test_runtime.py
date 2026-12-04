@@ -564,6 +564,28 @@ class RuntimeTests(unittest.TestCase):
             self.runtime.tick()
         self.assertEqual(['metrics','produce'],events)
 
+    def test_early_gsc_observation_is_before_production_and_attached_to_planning(self):
+        self.config['earlyGscObservationEnabled'] = True
+        self.configure_production_schedule()
+        events = []
+        evidence = {'rows': [{'clicks': 2, 'impressions': 5}], 'causalAttribution': False}
+
+        def produce(*args, **kwargs):
+            events.append('produce')
+            context = self.runtime._analytics_context()
+            self.assertEqual(evidence, context['earlyPublicationSearchObservation'])
+            return {'status': 'idle'}
+
+        with patch('runtime.datetime') as clock, \
+                patch('early_gsc_runtime.collect_early_gsc', side_effect=lambda *a: (
+                    events.append('observe') or {'status': 'measured'})), \
+                patch('early_gsc_runtime.early_gsc_planning_evidence', return_value=evidence), \
+                patch.object(self.runtime, 'produce', side_effect=produce):
+            clock.now.return_value = datetime(2026, 11, 20, 9, tzinfo=JST)
+            result = self.runtime.tick()
+        self.assertEqual(['observe', 'produce'], events)
+        self.assertEqual('measured', result['earlyGscObservation']['status'])
+
     def test_before_metrics_start_tick_waits_without_slack_warning(self):
         self.config.update(dailyMetricsEnabled=True, seoStateRoot=str(Path(self.tmp.name)/'seo'),
                            seoRepo=str(Path(self.tmp.name)/'repo'))
