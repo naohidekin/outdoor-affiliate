@@ -445,7 +445,10 @@ class ResearchPoolCompletionTests(unittest.TestCase):
                 self.runtime.model_budget.settle(reservation,
                     usage={'input_tokens': 0, 'output_tokens': 0},
                     response_id='fixture-%03d' % index)
-        result = self.execute(self.prepare())
+        scope = self.runtime.model_budget.scope
+        with patch.object(self.runtime.model_budget, 'scope',
+                          side_effect=lambda article, stage: scope(article, stage, now=NOW)):
+            result = self.execute(self.prepare())
         self.assertEqual({'status': 'held', 'reason': 'model_budget_hold',
                           'period': PERIOD, 'retryable': False}, result)
         self.assertEqual([], self.request.calls)
