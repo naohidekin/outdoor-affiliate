@@ -16,8 +16,10 @@ try {
   }, {timeout: 10000});
   const result = data.inspectionResult?.indexStatusResult;
   if (!result?.verdict) throw new Error('missing_result');
-  const {verdict, coverageState, googleCanonical, lastCrawlTime} = result;
-  console.log(JSON.stringify({verdict, coverageState, googleCanonical, lastCrawlTime}));
+  const {verdict, coverageState, googleCanonical, lastCrawlTime, userCanonical,
+    pageFetchState, robotsTxtState, indexingState, crawledAs} = result;
+  console.log(JSON.stringify({verdict, coverageState, googleCanonical, lastCrawlTime,
+    userCanonical, pageFetchState, robotsTxtState, indexingState, crawledAs}));
 } catch (error) {
   const http = error.response?.status;
   console.log(JSON.stringify({error: [401, 403].includes(http) ? 'access_denied' : 'inspection_unavailable'}));

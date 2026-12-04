@@ -51,6 +51,32 @@ def inspect_url(url, env):
         return {'error': 'inspection_unavailable'}
 
 
+def index_diagnosis(url, latest):
+    """Summarize Google evidence without inferring a cause from a missing field."""
+    proof = latest.get('inspection') or {}
+    if latest.get('index') == 'indexed':
+        return 'confirmed'
+    if not proof.get('verdict'):
+        return 'inspection_unavailable'
+    if (proof.get('robotsTxtState') == 'DISALLOWED'
+            or proof.get('pageFetchState') == 'BLOCKED_ROBOTS_TXT'
+            or proof.get('indexingState') == 'BLOCKED_BY_ROBOTS_TXT'):
+        return 'robots_txt_blocked'
+    if proof.get('indexingState') in ('BLOCKED_BY_META_TAG', 'BLOCKED_BY_HTTP_HEADER'):
+        return 'noindex_reported'
+    fetch = proof.get('pageFetchState')
+    if fetch not in (None, 'PAGE_FETCH_STATE_UNSPECIFIED', 'SUCCESSFUL'):
+        return 'google_fetch_issue'
+    if any(proof.get(field) and proof[field] != url
+           for field in ('userCanonical', 'googleCanonical')):
+        return 'canonical_differs'
+    if proof.get('coverageState') == 'URL is unknown to Google':
+        return 'google_has_no_url_record'
+    if proof.get('lastCrawlTime'):
+        return 'crawled_without_confirmed_index'
+    return 'not_indexed_reason_unconfirmed'
+
+
 def track_publications(jobs, root, env, config, now, save):
     if config.get('indexTrackingEnabled') is not True:
         return []
@@ -88,6 +114,7 @@ def track_publications(jobs, root, env, config, now, save):
             proof = next((p for p in closure['proofs'] if p['kind'] == 'same_version_indexed'), None)
             if proof:
                 summaries.append(dict(id=job['id'], revision=revision, url=url, nextAt=None,
+                    diagnosis='confirmed',
                     resolution='evidence_reconciled', latest=dict(index='indexed', sitemap='current',
                     sourceLastCrawlTime=proof['observedAt'], evidence=proof['evidenceIdentity'])))
                 continue
@@ -135,5 +162,6 @@ def track_publications(jobs, root, env, config, now, save):
                 next_at = (started + timedelta(days=OFFSETS[len(checks)])
                            if not complete and len(checks) < len(OFFSETS) else None)
         summaries.append(dict(id=job['id'], revision=revision, url=url, latest=latest,
+                              diagnosis=index_diagnosis(url, latest) if latest else 'inspection_pending',
                               nextAt=next_at.isoformat() if next_at else None))
     return summaries

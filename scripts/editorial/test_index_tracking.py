@@ -5,10 +5,31 @@ from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from index_tracking import instant, track_publications
+from index_tracking import index_diagnosis, instant, track_publications
 
 
 class IndexTrackingTests(unittest.TestCase):
+    def test_index_diagnosis_uses_google_evidence_and_handles_old_receipts(self):
+        url = 'https://camp-gear-lab.com/articles/example'
+        cases = (
+            ({'verdict': 'NEUTRAL', 'coverageState': 'URL is unknown to Google',
+              'pageFetchState': 'PAGE_FETCH_STATE_UNSPECIFIED'}, 'google_has_no_url_record'),
+            ({'verdict': 'FAIL', 'pageFetchState': 'SERVER_ERROR'}, 'google_fetch_issue'),
+            ({'verdict': 'FAIL', 'robotsTxtState': 'DISALLOWED'}, 'robots_txt_blocked'),
+            ({'verdict': 'FAIL', 'pageFetchState': 'BLOCKED_ROBOTS_TXT'}, 'robots_txt_blocked'),
+            ({'verdict': 'FAIL', 'indexingState': 'BLOCKED_BY_ROBOTS_TXT'}, 'robots_txt_blocked'),
+            ({'verdict': 'FAIL', 'indexingState': 'BLOCKED_BY_HTTP_HEADER'}, 'noindex_reported'),
+            ({'verdict': 'PASS', 'pageFetchState': 'SUCCESSFUL',
+              'googleCanonical': url + '-other'}, 'canonical_differs'),
+            ({'verdict': 'NEUTRAL', 'lastCrawlTime': '2026-12-04T01:00:00Z'},
+             'crawled_without_confirmed_index'),
+            ({'verdict': 'NEUTRAL'}, 'not_indexed_reason_unconfirmed'),
+            ({'error': 'access_denied'}, 'inspection_unavailable'),
+        )
+        for proof, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(expected, index_diagnosis(url, {'inspection': proof}))
+
     def test_validated_historical_index_proof_avoids_requery_and_preserves_source(self):
         from ledger import fingerprint
         from unittest.mock import Mock
@@ -36,6 +57,7 @@ class IndexTrackingTests(unittest.TestCase):
                 dict(indexTrackingEnabled=True, indexTrackingSince=at), instant(at), save)
             self.assertEqual('evidence_reconciled', result[0]['resolution'])
             self.assertEqual('indexed', result[0]['latest']['index'])
+            self.assertEqual('confirmed', result[0]['diagnosis'])
             self.assertEqual(original, source.read_bytes())
             inspect.assert_not_called()
             sitemap.assert_not_called()
