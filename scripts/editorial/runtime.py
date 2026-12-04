@@ -563,6 +563,12 @@ class Runtime:
                     'Analytics opportunities with action=improve_existing must improve the existing URL, '
                     'not become a new duplicate article. Missing signals remain unverified.'}
         if feed is not None:
+            # The model needs queued topic identity and scope. Selection below still
+            # receives the original queue and all bound source details.
+            queued_fields = ('slug', 'title', 'query', 'readerQuestion', 'outline', 'intent',
+                             'categoryId', 'productIds', 'topicType')
+            result['queuedThemes'] = [{key: theme[key] for key in queued_fields if key in theme}
+                                      for theme in context['queuedThemes'] if isinstance(theme, dict)]
             result['instructions'] = ('Propose at most nine mixed editorial candidates across product, '
                 'seasonal_problem and knowhow. Product topics require verified catalog products; the other '
                 'genres may use products only when needed and otherwise require verified public references. '

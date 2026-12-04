@@ -1191,6 +1191,19 @@ class RuntimeTests(unittest.TestCase):
             for days in (1, 60, -1)] + [{'clickedAt': '2026-11-03T12:00:00', 'pagePath': '/a', 'store': 'rakuten'}]}
         result = self.runtime._research_context(context)
         self.assertEqual([{'article': '/a', 'store': 'rakuten', 'clicks': 1}], result['merchantClicks'])
+
+    def test_mixed_research_preserves_queued_identity_without_historical_source_payload(self):
+        theme = {'slug': 'winter-shell', 'title': '冬のシェル選び', 'query': '冬 シェル',
+                 'readerQuestion': '風の強い日にどれを使うか', 'outline': ['比較', '使い分け', '注意点'],
+                 'intent': 'commercial_investigation', 'categoryId': 'wear',
+                 'productIds': ['shell-1'], 'topicType': 'product',
+                 'selectionReason': 'historical source payload', 'nonProductContract': {'evidence': 'private'}}
+        context = dict(products=[], articles=[], queuedThemes=[theme], instructions='', clicks=[])
+        original = copy.deepcopy(context)
+        result = self.runtime._research_context(context, feed={})
+        self.assertEqual([{k: v for k, v in theme.items()
+                           if k not in ('selectionReason', 'nonProductContract')}], result['queuedThemes'])
+        self.assertEqual(original, context)
         self.assertIn('not purchases', result['observation']['metric'])
 
     def test_analytics_context_exports_separate_period_bound_existing_improvements(self):
