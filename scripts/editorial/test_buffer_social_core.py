@@ -1298,9 +1298,7 @@ class BufferSocialCoreTests(unittest.TestCase):
             publisher.assert_not_called()
             self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
 
-    def test_verified_journal_replays_after_poll_limit_without_provider_or_budget(self):
-        from unittest.mock import patch
-
+    def _verified_replay_fixture(self):
         job = self._approved_buffer_job()
         social = job['social']
         proposal, revision = social['proposal'], social['revision']
@@ -1344,6 +1342,15 @@ class BufferSocialCoreTests(unittest.TestCase):
             binding={key: self.config['buffer'][key]
                      for key in ('organizationId', 'channelId', 'xAccountId')})
         marker = self.runtime.root / 'buffer-publications' / (revision + '.json')
+        atomic(marker, receipt)
+        return scheduled, marker, receipt
+
+    def test_verified_journal_replays_after_poll_limit_without_provider_or_budget(self):
+        from unittest.mock import patch
+
+        job, marker, receipt = self._verified_replay_fixture()
+        result = receipt['result']
+        ledger = self.runtime.ledger
         action = {'kind': 'publish_buffer_social', 'jobId': job['id']}
         period = ledger.production_schedule.period_key(NOW)
         budget_before = ledger.inspect_buffer_requests(period)
@@ -1369,7 +1376,7 @@ class BufferSocialCoreTests(unittest.TestCase):
                 with self.subTest(overrides=overrides):
                     atomic(marker, dict(receipt, **overrides))
                     with self.assertRaises(ValueError):
-                        self.runtime.publish_buffer_social(scheduled, now=NOW)
+                        self.runtime.publish_buffer_social(job, now=NOW)
                     self.assertEqual('social_scheduled', ledger.get_job(job['id'])['stage'])
 
             for field in ('text', 'replyTo', 'mediaKeys', 'actualSha256', 'identity'):
@@ -1381,7 +1388,7 @@ class BufferSocialCoreTests(unittest.TestCase):
                     target[field] = 'wrong'
                     atomic(marker, dict(receipt, result=bad))
                     with self.assertRaises(ValueError):
-                        self.runtime.publish_buffer_social(scheduled, now=NOW)
+                        self.runtime.publish_buffer_social(job, now=NOW)
                     self.assertEqual('social_scheduled', ledger.get_job(job['id'])['stage'])
 
             atomic(marker, dict(receipt, phase='unverified'))
@@ -1389,13 +1396,88 @@ class BufferSocialCoreTests(unittest.TestCase):
             atomic(marker, receipt)
             self.assertIn(action, DeterministicDispatcher(self.runtime).plan(NOW)['actions'])
             marker_before = marker.read_bytes()
-            posted = self.runtime.publish_buffer_social(scheduled, now=NOW)
+            posted = self.runtime.publish_buffer_social(job, now=NOW)
 
         self.assertEqual('social_posted', posted['stage'])
         self.assertEqual('buffer-verified', posted['social']['publication']['bufferPostId'])
         self.assertEqual(marker_before, marker.read_bytes())
         self.assertEqual(budget_before, ledger.inspect_buffer_requests(period))
         self.assertNotIn(action, DeterministicDispatcher(self.runtime).plan(NOW)['actions'])
+
+    def test_verified_replay_rejects_nonprivate_and_symlinked_journal_paths(self):
+        from unittest.mock import patch
+
+        job, marker, _ = self._verified_replay_fixture()
+        action = {'kind': 'publish_buffer_social', 'jobId': job['id']}
+
+        def assert_rejected():
+            self.assertNotIn(action, DeterministicDispatcher(self.runtime).plan(NOW)['actions'])
+            with self.assertRaisesRegex(ValueError, 'buffer_request_budget_requires_reconciliation'):
+                self.runtime.publish_buffer_social(job, now=NOW)
+            self.assertEqual('social_scheduled', self.runtime.ledger.get_job(job['id'])['stage'])
+
+        with patch.object(self.runtime, '_buffer_social_publisher',
+                          side_effect=AssertionError('transport is unnecessary')):
+            for path, private_mode, public_mode in (
+                (self.runtime.root, 0o700, 0o750),
+                (marker.parent, 0o700, 0o711),
+                (marker, 0o600, 0o640),
+            ):
+                with self.subTest(path=path.name, issue='permissions'):
+                    path.chmod(public_mode)
+                    try:
+                        assert_rejected()
+                    finally:
+                        path.chmod(private_mode)
+                with self.subTest(path=path.name, issue='symlink'):
+                    target = path.with_name(path.name + '-real')
+                    path.rename(target)
+                    path.symlink_to(target)
+                    try:
+                        assert_rejected()
+                    finally:
+                        path.unlink()
+                        target.rename(path)
+
+    def test_verified_replay_waits_with_ambiguous_holds_across_periods(self):
+        from unittest.mock import patch
+
+        job, marker, _ = self._verified_replay_fixture()
+        ledger = self.runtime.ledger
+        earlier = NOW - timedelta(days=7)
+        periods = [ledger.production_schedule.period_key(when) for when in (earlier, NOW)]
+        holds = [ledger.reserve_buffer_requests(period, amount, now=when)
+                 for period, amount, when in zip(periods, (6, 12), (earlier, NOW))]
+        budgets = [ledger.inspect_buffer_requests(period) for period in periods]
+        marker_before = marker.read_bytes()
+        with (
+            patch.object(self.runtime, '_buffer_social_publisher',
+                         side_effect=AssertionError('replay is local')),
+            patch.object(ledger, 'reserve_buffer_requests',
+                         side_effect=AssertionError('replay requires no new reservation')),
+            patch.object(self.runtime, 'notify_social_posted',
+                         side_effect=AssertionError('replay is local')),
+        ):
+            expected = {'status': 'waiting_dependency',
+                        'reason': 'buffer_request_budget_requires_reconciliation',
+                        'possibleReservations': holds.copy()}
+            self.assertEqual(expected, self.runtime.publish_buffer_social(job, now=NOW))
+            self.assertEqual(budgets, [ledger.inspect_buffer_requests(p) for p in periods])
+            self.assertEqual(marker_before, marker.read_bytes())
+            self.assertEqual('social_scheduled', ledger.get_job(job['id'])['stage'])
+
+            usage = {'requestCount': 2, 'observedAt': NOW.isoformat(),
+                     'rateLimitWindows': [
+                         {'windowSeconds': seconds, 'limit': 100, 'remaining': 98,
+                          'resetAt': (NOW + timedelta(seconds=seconds)).isoformat()}
+                         for seconds in (900, 86400, 2592000)]}
+            for hold in reversed(holds):
+                ledger.settle_buffer_requests(hold, usage, outcome='success', now=NOW)
+                expected['possibleReservations'].remove(hold)
+                if expected['possibleReservations']:
+                    self.assertEqual(expected, self.runtime.publish_buffer_social(job, now=NOW))
+            self.assertEqual('social_posted', self.runtime.publish_buffer_social(job, now=NOW)['stage'])
+            self.assertEqual([2, 2], [ledger.inspect_buffer_requests(p)['used'] for p in periods])
 
     def test_non_target_dedup_marker_never_enters_legacy_recovery_or_replays(self):
         from unittest.mock import Mock, patch

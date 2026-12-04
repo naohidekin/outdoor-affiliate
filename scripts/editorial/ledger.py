@@ -539,6 +539,20 @@ class Ledger:
         reserved = sum((state.get('reservations') or {}).values())
         return {**state, 'remaining': self.BUFFER_REQUEST_LIMIT - state.get('used', 0) - reserved}
 
+    def _possible_buffer_replay_reservations(self, db):
+        # Holds are keyed by production period and carry no job identity.
+        # A replay can cross a period boundary while the original hold stays open.
+        prefix = 'buffer_request_budget:'
+        holds = []
+        for key, raw in db.execute(
+                'SELECT key, value FROM meta WHERE key GLOB ? ORDER BY key', (prefix + '*',)):
+            period = key[len(prefix):]
+            reservations = json.loads(raw).get('reservations')
+            require(isinstance(reservations, dict), 'buffer_request_budget_requires_reconciliation')
+            for hold_id, amount in sorted(reservations.items()):
+                holds.append({'id': hold_id, 'period': period, 'reserved': amount})
+        return holds
+
     def _event(self, db, id, kind, data, now=None):
         db.execute('INSERT INTO events(at,job_id,kind,data) VALUES (?,?,?,?)',
                    (timestamp(now).isoformat(), id, kind, canonical(data)))
@@ -2403,6 +2417,12 @@ class Ledger:
             require(len(set(media_keys)) == len(media_keys)
                     and main['mediaKeys'] == media_keys,
                     'Buffer X media identity required')
+            if replay_binding is not None:
+                holds = self._possible_buffer_replay_reservations(db)
+                if holds:
+                    return {'status': 'waiting_dependency',
+                            'reason': 'buffer_request_budget_requires_reconciliation',
+                            'possibleReservations': holds}
             publication = json.loads(canonical(evidence))
             publication.update(at=timestamp().isoformat(),
                                mainUrl='https://x.com/i/web/status/' + main['id'],

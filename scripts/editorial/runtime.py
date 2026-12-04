@@ -2,6 +2,7 @@
 import argparse
 import atexit
 import copy
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -2688,7 +2689,10 @@ class Runtime:
                                         'reason': 'buffer_schedule_notice_requires_reconciliation'})
                     if dispatch is not None and ('publish_buffer_social', job['id'], None) not in actions:
                         continue
-                    self.publish_buffer_social(job, now=now)
+                    buffer_result = self.publish_buffer_social(job, now=now)
+                    if (isinstance(buffer_result, dict)
+                            and buffer_result.get('status') == 'waiting_dependency'):
+                        results.append({'id': job['id'], **buffer_result})
                 elif job['stage'] == 'social_posted':
                     if dispatch is not None and ('notify_social', job['id'], None) not in actions:
                         continue
@@ -3837,9 +3841,43 @@ class Runtime:
                 fetcher=self.catalog, clock=self.clock)
         return self.buffer_publisher
 
+    def _read_buffer_journal(self, revision):
+        error = 'buffer_request_budget_requires_reconciliation'
+        if not isinstance(revision, str) or re.fullmatch(r'[a-f0-9]{64}', revision) is None:
+            raise ValueError(error)
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        try:
+            with ExitStack() as stack:
+                root = os.open(self.root, directory_flags)
+                stack.callback(os.close, root)
+                info = os.fstat(root)
+                if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                    raise ValueError(error)
+                try:
+                    parent = os.open('buffer-publications', directory_flags, dir_fd=root)
+                    stack.callback(os.close, parent)
+                    info = os.fstat(parent)
+                    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                        raise ValueError(error)
+                    marker = os.open(revision + '.json',
+                                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                except FileNotFoundError:
+                    return None
+                with os.fdopen(marker, 'r', encoding='utf-8') as stream:
+                    info = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                        raise ValueError(error)
+                    state = json.load(stream)
+        except (OSError, ValueError):
+            raise ValueError(error) from None
+        if not isinstance(state, dict) or state.get('revision') != revision:
+            raise ValueError(error)
+        return state
+
     def _buffer_request_snapshot(self, revision):
-        marker = self.root / 'buffer-publications' / (revision + '.json')
-        if not marker.exists():
+        state = self._read_buffer_journal(revision)
+        if state is None:
             return {'markerExists': False, 'requestCount': 0, 'rateLimits': [], 'retryAfter': None,
                     'phase': None, 'preflightAt': None, 'nextCheckAt': None, 'polls': None,
                     'pending': None, 'jobId': None,
@@ -3847,13 +3885,7 @@ class Runtime:
                     'dueAt': None, 'scheduleAttempt': None, 'rollbackReadback': None,
                     'initialReadMode': None,
                     'ownerTransportReceipts': []}
-        if marker.is_symlink() or marker.stat().st_mode & 0o777 != 0o600:
-            raise ValueError('buffer_request_budget_requires_reconciliation')
-        try:
-            state = json.loads(marker.read_text())
-        except (OSError, ValueError):
-            raise ValueError('buffer_request_budget_requires_reconciliation') from None
-        if state.get('revision') != revision or type(state.get('bufferRequests', 0)) is not int:
+        if type(state.get('bufferRequests', 0)) is not int:
             raise ValueError('buffer_request_budget_requires_reconciliation')
         initial_read_mode = state.get('initialReadMode')
         if initial_read_mode not in (None, 'initial_snapshot_v1'):

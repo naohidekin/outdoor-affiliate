@@ -197,17 +197,11 @@ class DeterministicDispatcher:
 
     def _buffer_journal(self, job):
         revision = (job.get('social') or {}).get('revision')
-        path = self.runtime.root / 'buffer-publications' / (str(revision) + '.json')
-        if not path.exists():
+        if revision is None:
             return None
         try:
-            if path.is_symlink() or path.stat().st_mode & 0o777 != 0o600:
-                raise ValueError()
-            value = json.loads(path.read_text())
-            if value.get('revision') != revision:
-                raise ValueError()
-            return value
-        except (OSError, ValueError):
+            return self.runtime._read_buffer_journal(revision)
+        except ValueError:
             return {'phase': 'requires_reconciliation', 'pending': True}
 
     def plan(self, now):
