@@ -270,7 +270,9 @@ NARROW_OUTLINE_FAMILIES = {
 
 
 class TopicSelectionError(ValueError):
-    pass
+    def __init__(self, *args, field_error=None):
+        super().__init__(*args)
+        self.field_error = field_error
 
 
 class ResearchProposalsRejected(TopicSelectionError):
@@ -757,6 +759,18 @@ def _outline_scope_families(proposal):
     return families
 
 
+def _check_proposal_fields(checks, reason):
+    # Keep the original short-circuit order, including TypeError for unhashable values.
+    for code, fails in checks:
+        try:
+            invalid = fails()
+        except TypeError as error:
+            error.field_error = code.split("_", 1)[0] + "_invalid_type"
+            raise
+        if invalid:
+            raise TopicSelectionError(reason, field_error=code)
+
+
 def validate_proposals(raw, *, catalog_ids, existing_ids=(), category_ids=None):
     if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_PROPOSALS:
         raise TopicSelectionError("one_to_nine_proposals_required")
@@ -765,36 +779,49 @@ def validate_proposals(raw, *, catalog_ids, existing_ids=(), category_ids=None):
                 "selectionReason", "sourceIds", "proposedAction", "overlapArticleIds", "needsStatus"}
     result = []
     for proposal in raw:
-        if not isinstance(proposal, dict) or set(proposal) != required:
-            raise TopicSelectionError("proposal_fields")
-        if (proposal["topicType"] not in TOPIC_TYPES or proposal["intent"] not in INTENTS
-                or not isinstance(proposal["priority"], int) or not 1 <= proposal["priority"] <= 100
-                or not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,79}", str(proposal["slug"]))
-                or not _clean_text(proposal["title"], 80)
-                or UNVERIFIED_FIRSTHAND.search(proposal["title"])
-                or any(not _clean_text(proposal[key], 500) for key in
-                       ("categoryId", "query", "readerQuestion", "overlapRationale", "selectionReason"))
-                or (category_ids is not None and proposal["categoryId"] not in set(category_ids))
-                or not isinstance(proposal["outline"], list) or not 3 <= len(proposal["outline"]) <= 5
-                or any(not _clean_text(value, 40) for value in proposal["outline"])
-                or not isinstance(proposal["sourceIds"], list) or not proposal["sourceIds"]
-                or len(set(proposal["sourceIds"])) != len(proposal["sourceIds"])
-                or proposal["proposedAction"] not in ("new", "existing_update", "hold")
-                or proposal["needsStatus"] not in ("not_applicable", "measured_change", "seasonal_hypothesis")
-                or (proposal["topicType"] == "seasonal_problem" and
-                    proposal["needsStatus"] not in ("measured_change", "seasonal_hypothesis"))
-                or (proposal["topicType"] != "seasonal_problem" and proposal["needsStatus"] != "not_applicable")
-                or not isinstance(proposal["overlapArticleIds"], list)
-                or len(set(proposal["overlapArticleIds"])) != len(proposal["overlapArticleIds"])
-                or any(value not in set(existing_ids) for value in proposal["overlapArticleIds"])
-                or (proposal["proposedAction"] == "existing_update" and not proposal["overlapArticleIds"])
-                or (proposal["proposedAction"] == "new" and proposal["overlapArticleIds"])):
-            raise TopicSelectionError("proposal_contract")
+        if not isinstance(proposal, dict):
+            raise TopicSelectionError("proposal_fields", field_error="proposal_invalid_type")
+        if set(proposal) != required:
+            missing = sorted(required - proposal.keys())
+            code = missing[0] + "_missing" if missing else "proposal_unexpected_fields"
+            raise TopicSelectionError("proposal_fields", field_error=code)
+        _check_proposal_fields((
+            ("topicType_invalid_enum", lambda: proposal["topicType"] not in TOPIC_TYPES),
+            ("intent_invalid_enum", lambda: proposal["intent"] not in INTENTS),
+            ("priority_invalid_range", lambda: not isinstance(proposal["priority"], int)
+             or not 1 <= proposal["priority"] <= 100),
+            ("slug_invalid_format", lambda: not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,79}", str(proposal["slug"]))),
+            ("title_invalid_text", lambda: not _clean_text(proposal["title"], 80)),
+            ("title_unverified_firsthand", lambda: UNVERIFIED_FIRSTHAND.search(proposal["title"])),
+            *((key + "_invalid_text", lambda key=key: not _clean_text(proposal[key], 500))
+              for key in ("categoryId", "query", "readerQuestion", "overlapRationale", "selectionReason")),
+            ("categoryId_unknown", lambda: category_ids is not None and proposal["categoryId"] not in set(category_ids)),
+            ("outline_invalid_list", lambda: not isinstance(proposal["outline"], list)
+             or not 3 <= len(proposal["outline"]) <= 5),
+            ("outline_invalid_text", lambda: any(not _clean_text(value, 40) for value in proposal["outline"])),
+            ("sourceIds_invalid_list", lambda: not isinstance(proposal["sourceIds"], list) or not proposal["sourceIds"]),
+            ("sourceIds_duplicate", lambda: len(set(proposal["sourceIds"])) != len(proposal["sourceIds"])),
+            ("proposedAction_invalid_enum", lambda: proposal["proposedAction"] not in ("new", "existing_update", "hold")),
+            ("needsStatus_invalid_enum", lambda: proposal["needsStatus"] not in
+             ("not_applicable", "measured_change", "seasonal_hypothesis")),
+            ("needsStatus_topic_mismatch", lambda: (proposal["topicType"] == "seasonal_problem" and
+             proposal["needsStatus"] not in ("measured_change", "seasonal_hypothesis"))
+             or (proposal["topicType"] != "seasonal_problem" and proposal["needsStatus"] != "not_applicable")),
+            ("overlapArticleIds_invalid_list", lambda: not isinstance(proposal["overlapArticleIds"], list)),
+            ("overlapArticleIds_duplicate", lambda: len(set(proposal["overlapArticleIds"])) != len(proposal["overlapArticleIds"])),
+            ("overlap_id_not_in_supplied_articles", lambda: any(value not in set(existing_ids)
+             for value in proposal["overlapArticleIds"])),
+            ("update_has_no_target", lambda: proposal["proposedAction"] == "existing_update"
+             and not proposal["overlapArticleIds"]),
+            ("new_has_overlap", lambda: proposal["proposedAction"] == "new" and proposal["overlapArticleIds"]),
+        ), "proposal_contract")
         ids = proposal["productIds"]
-        if (not isinstance(ids, list) or len(set(ids)) != len(ids)
-                or any(pid not in catalog_ids for pid in ids)
-                or (proposal["topicType"] == "product" and not ids)):
-            raise TopicSelectionError("proposal_product_route")
+        _check_proposal_fields((
+            ("productIds_invalid_list", lambda: not isinstance(ids, list)),
+            ("productIds_duplicate", lambda: len(set(ids)) != len(ids)),
+            ("productIds_unknown", lambda: any(pid not in catalog_ids for pid in ids)),
+            ("productIds_required", lambda: proposal["topicType"] == "product" and not ids),
+        ), "proposal_product_route")
         result.append(json.loads(json.dumps(proposal, ensure_ascii=False)))
     return result
 

@@ -35,11 +35,42 @@ class CandidateIsolationModelTests(unittest.TestCase):
         self.assertEqual([0, 2, 3], [r['index'] for r in result['contractRejections']])
         self.assertEqual(['proposal_contract', 'proposal_product_route', 'proposal_contract'],
                          [r['reason'] for r in result['contractRejections']])
+        self.assertEqual([
+            {'index': 0, 'reason': 'proposal_contract', 'fieldError': 'new_has_overlap',
+             'details': ['new_has_overlap']},
+            {'index': 2, 'reason': 'proposal_product_route', 'fieldError': 'productIds_unknown'},
+            {'index': 3, 'reason': 'proposal_contract', 'fieldError': 'categoryId_unknown'},
+        ], result['contractRejections'])
         self.assertEqual(4, result['rawProposalCount'])
         self.assertEqual('partial-response', result['responseId'])
         self.assertEqual(original, json.loads(artifacts[0]['content']))
         self.assertEqual(1, len(fake.calls))
         self.assertEqual(1, len(model.usage))
+
+    def test_partial_reports_field_codes_without_rejected_values_or_keys(self):
+        good = proposal('good-one', '準備の選び方は？')
+        canary = 'private-canary'
+        bad = [
+            dict(good, slug=canary, title=canary * 10),
+            dict(good, intent=canary),
+            dict(good, selectionReason=canary * 50),
+            dict(good, sourceIds=[{canary: canary}]),
+            dict(good, **{canary: canary}),
+            {key: value for key, value in good.items() if key != 'readerQuestion'},
+        ]
+        fake = Fake(response({'proposals': bad + [good]}))
+        result = Models(ENV, fake).research_mixed(self.context())
+        rejections = result['contractRejections']
+        self.assertEqual([good], result['proposals'])
+        self.assertEqual(['title_invalid_text', 'intent_invalid_enum', 'selectionReason_invalid_text',
+                          'sourceIds_invalid_type', 'proposal_unexpected_fields',
+                          'readerQuestion_missing'], [item.get('fieldError') for item in rejections])
+        self.assertEqual(['proposal_contract'] * 3
+                         + ['proposal_contract_type', 'proposal_fields', 'proposal_fields'],
+                         [item['reason'] for item in rejections])
+        self.assertEqual(['selectionReason_over_500'], rejections[2]['details'])
+        self.assertNotIn(canary, json.dumps(rejections))
+        self.assertEqual(1, len(fake.calls))
 
     def test_all_valid_keeps_existing_return_shape(self):
         raw = {'proposals': [proposal('good-one', '準備の選び方は？'), proposal('good-two', '保管はどうする？')]}
@@ -104,7 +135,9 @@ class CandidateIsolationRuntimeTests(unittest.TestCase):
         for saved in (marker, receipt):
             self.assertEqual(4, saved['rawProposalCount'])
             self.assertEqual('new-partial-response', saved['responseId'])
-            self.assertEqual([{'index': 3, 'slug': 'contradictory-overlap', 'reason': 'proposal_contract'}], saved['contractRejections'])
+            self.assertEqual([{'index': 3, 'reason': 'proposal_contract',
+                               'fieldError': 'new_has_overlap', 'details': ['new_has_overlap']}],
+                             saved['contractRejections'])
             self.assertEqual(fingerprint(self.f.context), saved['researchContextSha256'])
         self.assertEqual(good, marker['proposals'])
         self.assertTrue(all(j['stage'] == 'review' and j['approval'] is None for j in self.f.rt.ledger.list_jobs()))

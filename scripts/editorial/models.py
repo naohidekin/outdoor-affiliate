@@ -662,29 +662,30 @@ class Models:
             except (TopicSelectionError, TypeError) as error:
                 if first_error is None:
                     first_error = error
-                slug = proposal.get('slug') if isinstance(proposal, dict) else None
-                rejected.append({'index': index, 'slug': slug if isinstance(slug, str)
-                    and re.fullmatch(r'[a-z0-9][a-z0-9-]{2,79}', slug) else None,
-                    'reason': str(error) if isinstance(error, TopicSelectionError) else 'proposal_contract_type'})
+                rejected.append({'index': index,
+                    'reason': str(error) if isinstance(error, TopicSelectionError) else 'proposal_contract_type',
+                    'fieldError': getattr(error, 'field_error', None) or 'proposal_invalid_type'})
+        for rejection in rejected:
+            proposal = raw[rejection['index']]
+            if not isinstance(proposal, dict):
+                continue
+            # Recovery uses these legacy aggregate codes independently of the first failed check.
+            details = []
+            for field in ('query', 'readerQuestion', 'overlapRationale', 'selectionReason'):
+                value = proposal.get(field)
+                if isinstance(value, str) and len(value) > 500:
+                    details.append(field + '_over_500')
+            overlap = proposal.get('overlapArticleIds')
+            if isinstance(overlap, list):
+                if any(not isinstance(ref, str) or ref not in existing_ids for ref in overlap):
+                    details.append('overlap_id_not_in_supplied_articles')
+                if overlap and proposal.get('proposedAction') == 'new':
+                    details.append('new_has_overlap')
+                if not overlap and proposal.get('proposedAction') == 'existing_update':
+                    details.append('update_has_no_target')
+            if details:
+                rejection['details'] = details
         if not valid:
-            for rejection, proposal in zip(rejected, raw):
-                if not isinstance(proposal, dict):
-                    continue
-                details = []
-                for field in ('query', 'readerQuestion', 'overlapRationale', 'selectionReason'):
-                    value = proposal.get(field)
-                    if isinstance(value, str) and len(value) > 500:
-                        details.append(field + '_over_500')
-                overlap = proposal.get('overlapArticleIds')
-                if isinstance(overlap, list):
-                    if any(not isinstance(ref, str) or ref not in existing_ids for ref in overlap):
-                        details.append('overlap_id_not_in_supplied_articles')
-                    if overlap and proposal.get('proposedAction') == 'new':
-                        details.append('new_has_overlap')
-                    if not overlap and proposal.get('proposedAction') == 'existing_update':
-                        details.append('update_has_no_target')
-                if details:
-                    rejection['details'] = details
             raise ResearchProposalsRejected(rejected[0]['reason'], response_id=record['responseId'],
                                             count=len(raw), rejections=rejected) from first_error
         result = {'proposals': valid}
