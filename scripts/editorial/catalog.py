@@ -643,6 +643,9 @@ class Catalog:
                 # redirects still discard headers and revalidate destinations.
                 if p.hostname == 'www.iwatani.co.jp':
                     headers.setdefault('User-Agent', 'Mozilla/5.0')
+                if (p.hostname, p.path) == (
+                        'cascadedesigns.com', '/en-ca/blogs/thermarest-gear/ultimate-guide-sleeping-pads'):
+                    headers.setdefault('User-Agent', 'Mozilla/5.0')
                 # Verified public apparel pages require an ordinary compatibility UA.
                 # This is deliberately exact-page scoped; redirect checks remain unchanged.
                 if (p.hostname, p.path) in {

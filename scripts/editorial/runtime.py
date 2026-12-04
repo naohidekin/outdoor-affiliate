@@ -730,6 +730,34 @@ class Runtime:
                         output_path=self.root / 'public-sources' / (week + '.json'), now=now)
                     research_context = self._research_context(
                         context, feed=feed, existing_summaries=compact_article_summaries(existing_index))
+                    if week == '2026-12-11':
+                        if self.config.get('dailyMetricsEnabled') is True:
+                            from analytics import _gsc
+                            from daily_metrics import read_fresh_daily_metrics
+                            try:
+                                current = read_fresh_daily_metrics(self.config, now)['current']
+                            except ValueError:
+                                current = {}
+                            target = 'https://camp-gear-lab.com/articles/cot-vs-mat-comparison'
+                            period_fields = ('status', 'siteUrl', 'country', 'searchType', 'dateBasis',
+                                             'startDate', 'endDate', 'settledThrough')
+                            related = {key: current[key] for key in period_fields if key in current}
+                            related['pages'] = [page for page in current.get('pages', [])
+                                                if isinstance(page, dict) and page.get('url') == target]
+                            signal = editorial_signals({'evidence': {'current': _gsc(related, now, [], 'GSC')}}, {})
+                            known = {row['id'] for row in research_context['editorialSignals']}
+                            research_context['editorialSignals'].extend(row for row in signal if row['id'] not in known)
+                        research_context['instructions'] += (
+                            ' The owner requests that this period consider a standalone knowhow proposal '
+                            'on stacking two sleeping mats versus buying one insulated mat for winter camping. '
+                            'Name the gear explicitly as スリーピングマット. The cot-versus-mat GSC row, '
+                            'if available, measures the related page and does not measure demand for stacking. '
+                            'Use the Therm-a-Rest pad-stacking public source and relevant own-site search evidence '
+                            'when present. Compare insulation ratings, packed volume, and fit. Keep comfort or '
+                            'safety thresholds and product recommendations outside this nonproduct scope. '
+                            'The winter sleeping-bag guide is a separate existing-article revision. '
+                            'Keep new proposals distinct from the existing cot-versus-mat and cold-weather guides, '
+                            'and route to an update or hold if overlap or evidence warrants it.')
                     # Preserve the exact, secret-checked context before the API
                     # boundary; a later repair must not erase the first input.
                     public_checker = self.models if isinstance(self.models, Models) else Models(self.env)

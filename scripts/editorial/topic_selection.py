@@ -21,11 +21,13 @@ INTENTS = {"informational", "commercial_investigation", "transactional"}
 MAX_PROPOSALS = 9
 MONTBELL_LAYERING_URL = "https://www.montbell.jp/generalpage/disp.php?id=507"
 MONTBELL_SOFTSHELL_URL = "https://www.montbell.jp/generalpage/disp.php?id=504"
+THERMAREST_PAD_GUIDE_URL = "https://cascadedesigns.com/en-ca/blogs/thermarest-gear/ultimate-guide-sleeping-pads"
 PUBLIC_SOURCE_ALLOWLIST = {
     "https://www.coleman.co.jp/customersupport/faq/": "tent-care",
     "https://www.snowpeak.co.jp/contents/campstarterbook/": "camp-care",
     MONTBELL_LAYERING_URL: "layering-concept-only",
     MONTBELL_SOFTSHELL_URL: "softshell-roles-only",
+    THERMAREST_PAD_GUIDE_URL: "pad-r-value-stacking",
     "https://www.coleman.co.jp/customersupport/faq/?category=sleeping-bag": "coleman-synthetic-wash-decision",
     "https://www.thermos.jp/goods/pdpts": "thermos-parts-lookup",
     "https://www.thermos.jp/goods/ptpds": "thermos-parts-lookup",
@@ -37,6 +39,7 @@ SOURCE_IDS = {
     "https://www.snowpeak.co.jp/contents/campstarterbook/": "snowpeak-care",
     MONTBELL_LAYERING_URL: "montbell-layering",
     MONTBELL_SOFTSHELL_URL: "montbell-softshell-roles",
+    THERMAREST_PAD_GUIDE_URL: "thermarest-pad-r-value-stacking",
     "https://www.coleman.co.jp/customersupport/faq/?category=sleeping-bag": "coleman-synthetic-wash",
     "https://www.thermos.jp/goods/pdpts": "thermos-product-parts",
     "https://www.thermos.jp/goods/ptpds": "thermos-parts-product",
@@ -226,6 +229,7 @@ SOURCE_KEYWORDS = {
     "https://www.snowpeak.co.jp/contents/campstarterbook/": ("乾燥", "保管"),
     MONTBELL_LAYERING_URL: ("レイヤリング",),
     MONTBELL_SOFTSHELL_URL: ("ソフトシェル", "防水性", "通気性"),
+    THERMAREST_PAD_GUIDE_URL: ("R-value is additive", "stack two pads"),
     "https://www.coleman.co.jp/customersupport/faq/?category=sleeping-bag": ("ウォッシャブル", "化繊", "ラベル"),
     "https://www.thermos.jp/goods/pdpts": ("品番", "色名", "JAN"),
     "https://www.thermos.jp/goods/ptpds": ("交換用部品名", "JAN"),
@@ -242,6 +246,8 @@ CLAIM_SCOPE_PATTERNS = {
     "layering-concept-only": re.compile(
         r"レイヤリング|重ね着|肌着|中間着|上着|ウェア|(?=.*ソフトシェル)(?=.*(?:ハードシェル|役割))"),
     "softshell-roles-only": re.compile(r"(?=.*ソフトシェル)(?=.*(?:ハードシェル|役割))"),
+    "pad-r-value-stacking": re.compile(
+        r"(?=.*マット)(?=.*(?:重ね|二枚|2枚))(?=.*(?:R\s*値|断熱|底冷え))", re.I),
     "coleman-synthetic-wash-decision": re.compile(
         r"(?=.*(?:コールマン|coleman))(?=.*(?:化繊|ウォッシャブル))"
         r"(?=.*(?:寝袋|シュラフ))(?=.*(?:洗濯|洗える|洗う|手洗い|ラベル|ウォッシャブル))", re.I),
@@ -251,6 +257,8 @@ CLAIM_SCOPE_PATTERNS = {
 
 # These pages support a decision/lookup, not physical care/repair instructions.
 NARROW_SCOPE_EXCLUSIONS = {
+    "pad-r-value-stacking": re.compile(
+        r"安全|保証|気温別|何度|℃|対応温度|適温|低体温|凍傷|雪山|極寒|ランキング|実測|実体験|愛用", re.I),
     "softshell-roles-only": re.compile(
         r"安全|危険|遭難|低体温|凍傷|滑落|救命|医療|対応温度|適温|気温別|温度帯|何度|℃|"
         r"耐水圧|透湿度|ランキング|最強|個別モデル|"
@@ -744,6 +752,7 @@ def _required_public_source_ids(proposal, scopes=None):
 
 def _scope_family(scope):
     return {"layering-concept-only": "layering", "softshell-roles-only": "layering",
+            "pad-r-value-stacking": "pad-stacking",
             "coleman-synthetic-wash-decision": "wash",
             "thermos-parts-lookup": "parts", "thermos-parts-fit-example": "parts"}.get(scope, "care")
 

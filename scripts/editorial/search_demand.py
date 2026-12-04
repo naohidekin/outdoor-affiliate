@@ -71,7 +71,8 @@ ALIASES = {
     'gearTypes': {
         'apparel': ('ウェア', 'ウエア', 'アウター', '防寒着', '衣服', 'レイヤリング', '重ね着', 'apparel', 'layering'),
         'tent': ('テント', 'tent'), 'sleeping_bag': ('寝袋', 'シュラフ', 'sleeping bag'),
-        'sleeping_pad': ('スリーピングマット', 'スリーピングパッド', 'キャンプマット', 'sleeping pad'),
+        'sleeping_pad': ('スリーピングマット', 'スリーピングパッド', 'キャンプマット',
+                         'インフレーターマット', 'sleeping pad'),
         'stove': ('バーナー', 'ストーブ', 'コンロ', 'stove', 'burner'),
         'cookware': ('クッカー', '調理器具', 'cookware'), 'bottle': ('水筒', 'ボトル', 'bottle'),
         'tumbler': ('タンブラー', 'tumbler'), 'chair': ('チェア', '椅子', 'chair'),
