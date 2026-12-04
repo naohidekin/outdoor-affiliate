@@ -376,14 +376,17 @@ class DeterministicDispatcher:
                   and self.runtime.config.get('bufferPostingEnabled') is True):
                 schedule = (job.get('social') or {}).get('bufferSchedule') or {}
                 journal = self._buffer_journal(job)
-                if (schedule.get('nextCheckAt') is None or schedule.get('duePolls', 0) >= 3
-                        or journal is None or journal.get('pending')
+                if (journal is None or journal.get('pending') is not None
                         or journal.get('phase') not in ('scheduled', 'verified')):
                     base['blocked'].append({'jobId': job['id'],
                                             'reason': 'buffer_publication_requires_reconciliation'})
                     continue
                 if journal.get('phase') == 'verified':
                     base['actions'].append({'kind': 'publish_buffer_social', 'jobId': job['id']})
+                    continue
+                if schedule.get('nextCheckAt') is None or schedule.get('duePolls', 0) >= 3:
+                    base['blocked'].append({'jobId': job['id'],
+                                            'reason': 'buffer_publication_requires_reconciliation'})
                     continue
                 try:
                     due = datetime.fromisoformat(schedule['nextCheckAt'].replace('Z', '+00:00'))

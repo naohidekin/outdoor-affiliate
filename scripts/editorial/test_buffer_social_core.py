@@ -13,7 +13,7 @@ from ledger import fingerprint, valid_social_mode
 from runtime import JST, Runtime, atomic
 from slack import Slack
 from buffer_publisher import BufferPublisher
-from test_buffer_publisher import (ACCOUNT, ORG, BufferFake, Fetcher, XFake,
+from test_buffer_publisher import (ACCOUNT, ORG, ContextBufferFake, Fetcher, XFake,
                                    approved_job)
 from test_catalog import PNG
 import test_runtime
@@ -782,7 +782,9 @@ class BufferSocialCoreTests(unittest.TestCase):
                 atomic(self.runtime.root / 'buffer-publications' /
                        (current['social']['revision'] + '.json'), {
                     'revision': current['social']['revision'],
-                    'phase': 'verified' if inner.result['status'] == 'verified' else 'scheduled',
+                    # An incomplete readback cannot produce a verified journal.
+                    'phase': ('verified' if (inner.result.get('readback') or {}).get('media')
+                              else 'scheduled'),
                     'pending': None,
                     'bufferRequests': 3 + inner.calls,
                     'sharedRateLimits': [
@@ -929,7 +931,8 @@ class BufferSocialCoreTests(unittest.TestCase):
         job.update(stage='social_approved', bundle=copy.deepcopy(source['bundle']),
                    revision=source['revision'], publication=copy.deepcopy(source['publication']),
                    social=copy.deepcopy(source['social']))
-        job['social']['approval']['user_id'] = self.config['slack']['user_id']
+        job['social']['approval'].update(user_id=self.config['slack']['user_id'],
+                                         request_id='camp-' + '1' * 24)
         self.config['buffer'].update(organizationId=ORG, channelId=CHANNEL,
                                      xAccountId=ACCOUNT, maxBufferRequestsPerPost=18,
                                      dedupLookbackDays=30, mutationRemainingFloor=5)
@@ -948,7 +951,8 @@ class BufferSocialCoreTests(unittest.TestCase):
                        'checks': [{'name': 'public_title', 'status': 'passed'},
                                   {'name': 'approved_body', 'status': 'passed'}]},
         })
-        client = BufferFake(job)
+        marker = self.runtime.root / 'buffer-publications' / (job['social']['revision'] + '.json')
+        client = ContextBufferFake(job, marker)
         for limit in client.rate_limits:
             limit['resetAfter'] = 600
         fetcher = Fetcher()
@@ -964,10 +968,15 @@ class BufferSocialCoreTests(unittest.TestCase):
             client.status = 'sent'
             client.external = 'https://x.com/camp/status/111'
             fetcher.x_body = native_file.getvalue()
-            with unittest.mock.patch.object(self.slack, 'notice', return_value={
-                    'verified': True, 'message_ts': '1793000002.123456'}):
-                posted = self.runtime.publish_buffer_social(
-                    scheduled, now=datetime(2026, 11, 20, 12, 1, tzinfo=JST))
+            due_poll = datetime(2026, 11, 20, 12, 1, tzinfo=JST)
+            with unittest.mock.patch.object(self.runtime.ledger, 'record_buffer_social_publication',
+                                            side_effect=ValueError('interrupted ledger write')):
+                with self.assertRaisesRegex(ValueError, 'interrupted ledger write'):
+                    self.runtime.publish_buffer_social(scheduled, now=due_poll)
+            self.assertEqual('verified', json.loads(marker.read_text())['phase'])
+            calls = list(client.calls)
+            posted = self.runtime.publish_buffer_social(scheduled, now=due_poll)
+            self.assertEqual(calls, client.calls)
         self.assertEqual('social_posted', posted['stage'])
         self.assertEqual('111', posted['social']['publication']['mainId'])
         self.assertEqual('jpeg_encoding_reproduced',
@@ -1266,7 +1275,7 @@ class BufferSocialCoreTests(unittest.TestCase):
                     0, self.runtime._buffer_due_readiness_calls(
                         current, before, NOW, invalid_max))
 
-    def test_verified_and_unverified_markers_exclude_due_priority_gate(self):
+    def test_incomplete_verified_and_unverified_markers_never_call_adapter(self):
         from unittest.mock import Mock, patch
         job, period = self._owner_not_sent_fixture()
         job['stage'] = 'social_scheduled'
@@ -1284,37 +1293,109 @@ class BufferSocialCoreTests(unittest.TestCase):
             with self.subTest(phase=phase), \
                  patch.object(self.runtime, '_buffer_scheduled_readiness',
                               side_effect=AssertionError('excluded phase')):
-                expected = 'fixture_verified' if phase == 'verified' else \
-                           'buffer_publication_requires_reconciliation'
-                with self.assertRaisesRegex(ValueError, expected):
+                with self.assertRaisesRegex(ValueError, 'buffer_publication_requires_reconciliation'):
                     self.runtime.publish_buffer_social(job, now=NOW)
-            self.assertEqual(1 if phase == 'verified' else 0, publisher.call_count)
+            publisher.assert_not_called()
             self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
 
-    def test_snapshot_verified_marker_reaches_saved_result_without_new_admission(self):
-        from unittest.mock import Mock, patch
-        job, period = self._owner_not_sent_fixture()
-        job['stage'] = 'social_scheduled'
-        job['social']['bufferSchedule'] = {
-            'bufferPostId': 'buffer-verified', 'dueAt': NOW.isoformat(),
-            'nextCheckAt': NOW.isoformat(), 'duePolls': 0}
-        self._save(job)
-        marker = (self.runtime.root / 'buffer-publications' /
-                  (job['social']['revision'] + '.json'))
-        atomic(marker, {'revision': job['social']['revision'], 'phase': 'verified',
-                        'initialReadMode': 'initial_snapshot_v1', 'pending': None,
-                        'postId': 'buffer-verified', 'dueAt': NOW.isoformat(),
-                        'bufferRequests': 4, 'sharedRateLimits': [],
-                        'retryAfter': None})
-        self.config['buffer']['initialSnapshotEnabled'] = True
-        publisher = Mock(side_effect=ValueError('saved_verified_reached'))
-        self.runtime.buffer_publisher.schedule_or_check = publisher
-        with patch.object(self.runtime, '_buffer_scheduled_readiness',
-                          side_effect=AssertionError('verified is local')):
-            with self.assertRaisesRegex(ValueError, 'saved_verified_reached'):
-                self.runtime.publish_buffer_social(job, now=NOW)
-        publisher.assert_called_once()
-        self.assertEqual({}, self.runtime.ledger.inspect_buffer_requests(period)['reservations'])
+    def test_verified_journal_replays_after_poll_limit_without_provider_or_budget(self):
+        from unittest.mock import patch
+
+        job = self._approved_buffer_job()
+        social = job['social']
+        proposal, revision = social['proposal'], social['revision']
+        account = proposal['targetAccountIdX']
+        due = dict(status='scheduled', verified=False, fingerprint=revision,
+                   bufferPostId='buffer-verified', dueAt=NOW.isoformat())
+        ledger = self.runtime.ledger
+        ledger.record_buffer_social_schedule(job['id'], revision, due, now=NOW)
+        for _ in range(3):
+            scheduled = ledger.record_buffer_social_schedule(
+                job['id'], revision, dict(due, status='pending'), now=NOW)
+        self.assertIsNone(scheduled['social']['bufferSchedule']['nextCheckAt'])
+        self.assertEqual(3, scheduled['social']['bufferSchedule']['duePolls'])
+
+        image = proposal['images'][0]
+        result = {
+            'status': 'verified', 'verified': True, 'fingerprint': revision,
+            'bufferPostId': 'buffer-verified', 'accountId': account,
+            'mainId': '111', 'replyId': '222',
+            'readback': {
+                'verified': True, 'fingerprint': revision, 'accountId': account,
+                'main': {'id': '111', 'authorId': account, 'text': proposal['text'],
+                         'mediaKeys': ['media-1'], 'replyTo': None},
+                'reply': {'id': '222', 'authorId': account, 'text': proposal['replyText'],
+                          'mediaKeys': [], 'replyTo': '111'},
+                'media': {'verified': True, 'items': [{
+                    'mediaKey': 'media-1', 'url': 'https://pbs.twimg.com/media/approved.png',
+                    'actualSha256': image['sha256'],
+                    'identity': {'kind': 'byte_sha256', 'approvedSha256': image['sha256']},
+                }]},
+            },
+        }
+        fields = ('url', 'finalUrl', 'contentType', 'size', 'sha256')
+        receipt = dict(
+            revision=revision, proposalFingerprint=revision, phase='verified',
+            initialReadMode='initial_snapshot_v1', pending=None, polls=3,
+            jobId=job['id'], approvalRequestId=social['approval']['request_id'],
+            postId='buffer-verified', dueAt=NOW.astimezone(timezone.utc).isoformat(),
+            bufferRequests=12, result=result,
+            imageBindings=[{key: image[key] for key in fields}],
+            binding={key: self.config['buffer'][key]
+                     for key in ('organizationId', 'channelId', 'xAccountId')})
+        marker = self.runtime.root / 'buffer-publications' / (revision + '.json')
+        action = {'kind': 'publish_buffer_social', 'jobId': job['id']}
+        period = ledger.production_schedule.period_key(NOW)
+        budget_before = ledger.inspect_buffer_requests(period)
+        with (
+            patch.object(self.runtime, '_buffer_admission_registration',
+                         side_effect=AssertionError('admission is external')),
+            patch.object(self.runtime, '_buffer_owner_status_refresh',
+                         side_effect=AssertionError('provider status is unnecessary')),
+            patch.object(self.runtime, '_buffer_social_publisher',
+                         side_effect=AssertionError('transport is unnecessary')),
+            patch.object(self.runtime, 'notify_social_posted',
+                         side_effect=AssertionError('replay is local')),
+            patch.object(ledger, 'reserve_buffer_requests',
+                         side_effect=AssertionError('replay requires no reservation')),
+        ):
+            for overrides in (
+                {'phase': 'unverified'}, {'pending': {'action': 'post'}},
+                {'postId': 'other'}, {'dueAt': (NOW + timedelta(hours=1)).isoformat()},
+                {'approvalRequestId': 'old-request'}, {'jobId': 'other'},
+                {'proposalFingerprint': 'other'}, {'binding': {}}, {'imageBindings': []},
+                {'result': dict(result, bufferPostId='other')},
+            ):
+                with self.subTest(overrides=overrides):
+                    atomic(marker, dict(receipt, **overrides))
+                    with self.assertRaises(ValueError):
+                        self.runtime.publish_buffer_social(scheduled, now=NOW)
+                    self.assertEqual('social_scheduled', ledger.get_job(job['id'])['stage'])
+
+            for field in ('text', 'replyTo', 'mediaKeys', 'actualSha256', 'identity'):
+                with self.subTest(field=field):
+                    bad = copy.deepcopy(result)
+                    rb = bad['readback']
+                    target = (rb['reply'] if field == 'replyTo' else rb['main']
+                              if field in ('text', 'mediaKeys') else rb['media']['items'][0])
+                    target[field] = 'wrong'
+                    atomic(marker, dict(receipt, result=bad))
+                    with self.assertRaises(ValueError):
+                        self.runtime.publish_buffer_social(scheduled, now=NOW)
+                    self.assertEqual('social_scheduled', ledger.get_job(job['id'])['stage'])
+
+            atomic(marker, dict(receipt, phase='unverified'))
+            self.assertNotIn(action, DeterministicDispatcher(self.runtime).plan(NOW)['actions'])
+            atomic(marker, receipt)
+            self.assertIn(action, DeterministicDispatcher(self.runtime).plan(NOW)['actions'])
+            marker_before = marker.read_bytes()
+            posted = self.runtime.publish_buffer_social(scheduled, now=NOW)
+
+        self.assertEqual('social_posted', posted['stage'])
+        self.assertEqual('buffer-verified', posted['social']['publication']['bufferPostId'])
+        self.assertEqual(marker_before, marker.read_bytes())
+        self.assertEqual(budget_before, ledger.inspect_buffer_requests(period))
+        self.assertNotIn(action, DeterministicDispatcher(self.runtime).plan(NOW)['actions'])
 
     def test_non_target_dedup_marker_never_enters_legacy_recovery_or_replays(self):
         from unittest.mock import Mock, patch

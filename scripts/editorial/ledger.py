@@ -2305,7 +2305,7 @@ class Ledger:
             job['stage'] = 'social_scheduled'
             return self._put(db, job, 'buffer_social_scheduled')
 
-    def record_buffer_social_publication(self, id, revision, evidence):
+    def record_buffer_social_publication(self, id, revision, evidence, *, replay_binding=None):
         """Accept only a Buffer-bound, exact X thread readback for the approved proposal."""
         require(isinstance(evidence, dict) and evidence.get('status') == 'verified'
                 and evidence.get('verified') is True and evidence.get('fingerprint') == revision,
@@ -2329,6 +2329,11 @@ class Ledger:
             require(job['stage'] == 'social_scheduled'
                     and evidence.get('bufferPostId') == schedule.get('bufferPostId'),
                     'bound Buffer schedule required')
+            if replay_binding is not None:
+                require(schedule.get('fingerprint') == revision
+                        and schedule.get('dueAt') == replay_binding['dueAt']
+                        and approval.get('request_id') == replay_binding['approvalRequestId'],
+                        'Buffer journal replay schedule or approval mismatch')
             account = proposal['targetAccountIdX']
             readback = evidence.get('readback') or {}
             main, reply, media = readback.get('main'), readback.get('reply'), readback.get('media')

@@ -3253,6 +3253,13 @@ class Runtime:
                 or approval.get('user_id') != self.config['slack']['user_id']):
             raise ValueError('current_social_owner_approval_required')
         before = self._buffer_request_snapshot(social['revision'])
+        if before.get('phase') == 'verified':
+            if admission_only:
+                raise ValueError('buffer_publication_requires_reconciliation')
+            return self._replay_verified_buffer_publication(current, before, settings)
+        if (current['stage'] == 'social_scheduled'
+                and (before.get('phase') != 'scheduled' or before.get('pending') is not None)):
+            raise ValueError('buffer_publication_requires_reconciliation')
         recovery = None
         initial_continuation = self._buffer_prepost_deferred_continuation(
             current, before, now)
@@ -3319,12 +3326,9 @@ class Runtime:
             self._buffer_social_publisher()
         schedule = social.get('bufferSchedule') or {}
         if (before.get('pending')
-                or before.get('phase') not in (None, 'dedup', 'deferred', 'scheduled', 'verified')
+                or before.get('phase') not in (None, 'dedup', 'deferred', 'scheduled')
                 or current.get('stage') == 'social_scheduled'
-                and before.get('phase') not in ('scheduled', 'verified')
-                or current.get('stage') == 'social_scheduled'
-                and (schedule.get('nextCheckAt') is None or schedule.get('duePolls', 0) >= 3)
-                and before.get('phase') != 'verified'):
+                and (schedule.get('nextCheckAt') is None or schedule.get('duePolls', 0) >= 3)):
             raise ValueError('buffer_publication_requires_reconciliation')
         maximum = (settings.get('maxBufferRequestsPerPost', 18)
                    if type(settings.get('maxBufferRequestsPerPost', 18)) is int else 18)
@@ -3413,6 +3417,30 @@ class Runtime:
         if result.get('status') == 'unverified':
             self._buffer_admission_clear(current, admission, self.clock())
         raise ValueError('buffer_publication_requires_reconciliation')
+
+    def _replay_verified_buffer_publication(self, job, journal, settings):
+        social = job['social']
+        approval_id = social['approval'].get('request_id')
+        revision = social['revision']
+        result = journal.get('result')
+        binding = {key: settings.get(key) for key in ('organizationId', 'channelId', 'xAccountId')}
+        image_fields = ('url', 'finalUrl', 'contentType', 'size', 'sha256')
+        images = [{key: image.get(key) for key in image_fields}
+                  for image in social['proposal']['images']]
+        if (job['stage'] != 'social_scheduled' or journal.get('pending') is not None
+                or not isinstance(approval_id, str) or not approval_id
+                or journal.get('jobId') != job['id'] or journal.get('approvalRequestId') != approval_id
+                or journal.get('proposalFingerprint') != revision or journal.get('binding') != binding
+                or journal.get('imageBindings') != images
+                or not isinstance(result, dict) or not isinstance(journal.get('postId'), str)
+                or not journal['postId'] or result.get('bufferPostId') != journal['postId']
+                or not isinstance(journal.get('dueAt'), str)):
+            raise ValueError('buffer_publication_requires_reconciliation')
+        # Persist the observed outcome only. The normal posted stage owns notification.
+        return self.ledger.record_buffer_social_publication(
+            job['id'], revision, result,
+            replay_binding={'approvalRequestId': approval_id,
+                            'dueAt': timestamp(journal['dueAt']).isoformat()})
 
     def _buffer_admission_registration(
             self, current, before, now, settings, *, initial_continuation=False):
@@ -3845,6 +3873,8 @@ class Runtime:
                 'rollbackReadback': copy.deepcopy(state.get('rollbackReadback')),
                 'initialReadMode': initial_read_mode,
                 'ownerTransportReceipts': copy.deepcopy(state.get('ownerTransportReceipts', [])),
+                'proposalFingerprint': state.get('proposalFingerprint'),
+                'binding': state.get('binding'), 'imageBindings': state.get('imageBindings'),
                 'revision': revision, 'result': copy.deepcopy(state.get('result'))}
 
     @staticmethod
