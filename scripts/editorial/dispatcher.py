@@ -419,6 +419,13 @@ class DeterministicDispatcher:
         if any(action['kind'] not in metadata_kinds for action in base['actions']):
             return base
 
+        from isuka_draft_recovery import eligible
+        recovery = next((job for job in ready if eligible(job)
+                         and not (self.runtime.root / 'isuka-draft-recovery' /
+                                  (job['id'] + '.json')).exists()), None)
+        if recovery and self.runtime.config.get('generationEnabled') is True:
+            base['actions'].append({'kind': 'produce_revision', 'jobId': recovery['id']})
+            return base
         candidates = [job for job in ready if job['stage'] == 'candidate']
         revisions = [job for job in candidates if job.get('kind') == 'article_revision']
         if revisions and self.runtime.config.get('generationEnabled') is True:

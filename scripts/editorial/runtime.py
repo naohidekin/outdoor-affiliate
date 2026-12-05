@@ -1192,7 +1192,8 @@ class Runtime:
             raise ValueError('ISUKA image readback differs from revision manifest')
         return copy.deepcopy(proofs)
 
-    def _make_article(self, job, context, *, prepared_revision_source=None):
+    def _make_article(self, job, context, *, prepared_revision_source=None,
+                      recover_isuka_draft=False):
         self._require_running()
         self.ledger.assert_not_owner_held(job['id'])
         context = self._wise_context(context)
@@ -1328,9 +1329,13 @@ class Runtime:
         local = (getattr(self, '_explicit_stage_retry', None) or {}).get('savedOutputLocalRevalidation')
         if local is not None:
             local.bind(job, gathered, draft_inputs)
-        bundle = self._run_model_stage(job, 'draft', draft_inputs,
-            lambda: self.models.draft(job['theme'], gathered),
-            self._model_routes()['draft']['requested'])
+        if recover_isuka_draft:
+            from isuka_draft_recovery import cached_draft, correct
+            bundle = correct(cached_draft(self, job, draft_inputs))
+        else:
+            bundle = self._run_model_stage(job, 'draft', draft_inputs,
+                lambda: self.models.draft(job['theme'], gathered),
+                self._model_routes()['draft']['requested'])
         if MATERIALS_GUIDE_FIELD in bundle:
             raise ValueError('model_materials_guide_contract_not_allowed')
         if any(text not in bundle.get('article',{}).get('content','') for text in variant_disclosures):
@@ -1622,18 +1627,24 @@ class Runtime:
 
     def _produce_requested_revision(self):
         self._require_running()
-        pending = [j for j in self.ledger.list_jobs() if j.get('kind') == 'article_revision'
-                   and j['stage'] == 'candidate']
-        if not pending or not self.config.get('generationEnabled'):
+        from isuka_draft_recovery import eligible
+        jobs = self.ledger.list_jobs()
+        pending = [j for j in jobs if j.get('kind') == 'article_revision' and j['stage'] == 'candidate']
+        recovery_markers = self.root / 'isuka-draft-recovery'
+        recovery = next((j for j in jobs if eligible(j)
+                         and not (recovery_markers / (j['id'] + '.json')).exists()), None)
+        if not self.config.get('generationEnabled') or not (pending or recovery):
             return None
-        job = min(pending, key=lambda j:j['priority'])
-        marker = self.root / 'revision-production-attempts' / (job['id'] + '.json')
+        job = recovery or min(pending, key=lambda j: j['priority'])
+        markers = recovery_markers if recovery else self.root / 'revision-production-attempts'
+        marker = markers / (job['id'] + '.json')
         if marker.exists():
             self.ledger.set_stage(job['id'], 'error', {'reason': 'revision_production_requires_reconciliation', 'at': stamp()})
             return {'id': job['id'], 'status': 'attention', 'reason': 'revision_production_requires_reconciliation'}
         atomic(marker, {'status': 'in_flight', 'at': stamp()})
         try:
-            delivery = self._make_article(job, self._context())
+            delivery = (self._make_article(job, self._context(), recover_isuka_draft=True)
+                        if recovery else self._make_article(job, self._context()))
             atomic(marker, {'status': 'completed', 'at': stamp()})
             status = 'awaiting_astra_review' if isinstance(delivery, dict) and delivery.get('status') == 'awaiting_astra_review' else 'awaiting_approval'
             return {'id': job['id'], 'status': status}
