@@ -14,6 +14,7 @@ const targets = [
   ['article-010', 'rainwear-ranking'],
   ['article-043', 'autumn-camp-clothing-layering-guide'],
   ['article-42e59288744a55545f896d2d', 'montbell-light-alpine-down-parka-1101606-guide'],
+  ['e9755060-ccc7-43fe-8b60-c2563ce083da', 'winter-sleeping-bag-ranking'],
 ];
 
 function fixture(id, slug) {
@@ -51,6 +52,27 @@ test('all exact legacy and winter targets stage with fake baselines only', async
     assert.equal((await executeRevision(h.input,h.deps)).status,'private_revision');
     assert.equal(h.state.reads,2);
   }
+});
+
+test('empty winter sleeping bag baseline binds the unchanged pair and still needs owner approval', async()=>{
+  const h=fixture(...targets.at(-1));
+  const b=h.input.bundle,c=b.revisionContext,ids=['sb-nanga-002','sb-nanga-003'];
+  Object.assign(c.baseArticle,{productIds:[],categoryId:'sleeping-bag'});
+  Object.assign(h.state.article,{product_ids:[],category_id:'sleeping-bag'});
+  c.baseHash=bundleHash(c.baseArticle);
+  c.targetProductIds=ids;
+  c.baseProducts=ids.map(id=>({...c.baseProducts[0],id,categoryId:'sleeping-bag'}));
+  c.candidateProducts=structuredClone(c.baseProducts);
+  Object.assign(b.article,{productIds:ids,categoryId:'sleeping-bag'});
+  b.products=c.candidateProducts;
+  b.images=ids.map(productId=>({...b.images[0],productId}));
+  h.deps.db.getProducts=async()=>c.baseProducts.map(p=>({...productRow(p),xmin:'10'}));
+  h.input.revision=bundleHash(b);
+  assert.equal((await executeRevision(h.input,h.deps)).status,'private_revision');
+  await assert.rejects(executeRevision({...h.input,action:'publish-revision'},h.deps),/exact revision owner approval/);
+  c.candidateProducts[0].name='different';
+  h.input.revision=bundleHash(b);
+  await assert.rejects(executeRevision(h.input,h.deps),/catalog rows must be unchanged/);
 });
 
 test('swapped slugs and unlisted targets fail before baseline reads', async()=>{

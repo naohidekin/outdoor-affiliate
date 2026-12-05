@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 from ledger import fingerprint, require, timestamp
 from page_intent import validate_page_intent
 
+WINTER_BAG_TARGET = 'e9755060-ccc7-43fe-8b60-c2563ce083da'
+WINTER_BAG_PRODUCTS = ['sb-nanga-002', 'sb-nanga-003']
 TARGETS = {'article-024': 'firepit-beginner-guide', 'article-005': 'single-burner-ranking',
            'article-002': 'landlock-vs-landnest-shelter',
            '3082b43c-a612-4ae0-926e-8bd86c6ab84e': 'autumn-camp-classic-fleece-comparison',
@@ -12,7 +14,8 @@ TARGETS = {'article-024': 'firepit-beginner-guide', 'article-005': 'single-burne
            'camp-kerosene-stove-8xzl2p': 'camp-kerosene-stove-comparison',
            'article-010': 'rainwear-ranking',
            'article-043': 'autumn-camp-clothing-layering-guide',
-           'article-42e59288744a55545f896d2d': 'montbell-light-alpine-down-parka-1101606-guide'}
+           'article-42e59288744a55545f896d2d': 'montbell-light-alpine-down-parka-1101606-guide',
+           WINTER_BAG_TARGET: 'winter-sleeping-bag-ranking'}
 PRODUCT_PATCH_FIELDS = {'name', 'brand', 'specs', 'imageUrl', 'affiliateUrl', 'amazonUrl', 'price',
                         'description', 'rating', 'availability', 'updatedAt', 'yahooUrl'}
 EDIT_FIELDS = ('title', 'content', 'excerpt', 'metaDescription', 'faqs', 'tags')
@@ -157,8 +160,11 @@ def validated_context(value):
     original, selected = base.get('productIds'), value['targetProductIds']
     require(isinstance(original, list) and all(isinstance(i, str) and i for i in original)
             and len(original) == len(set(original)), 'revision base product IDs invalid')
+    add_winter_products = (analysis is None and base['id'] == WINTER_BAG_TARGET
+                           and base.get('categoryId') == 'sleeping-bag' and original == []
+                           and selected == WINTER_BAG_PRODUCTS)
     require(isinstance(selected, list) and 1 <= len(selected) <= 20
-            and all(isinstance(i, str) and i in original for i in selected)
+            and all(isinstance(i, str) and (i in original or add_winter_products) for i in selected)
             and len(selected) == len(set(selected)), 'revision target product set invalid')
     removed = value['productRemovalReasons']
     require(isinstance(removed, dict) and set(removed) == set(original) - set(selected)
@@ -174,6 +180,9 @@ def validated_context(value):
             and all(isinstance(p, dict) for p in before + after)
             and [p.get('id') for p in before] == selected == [p.get('id') for p in after],
             'revision exact base and candidate product snapshots required')
+    if add_winter_products:
+        require(before == after and all(p.get('categoryId') == 'sleeping-bag' for p in before),
+                'winter sleeping bag catalog rows must be unchanged')
     patches = []
     for old, new in zip(before, after):
         require(set(old) == set(new), 'candidate product snapshot fields changed')

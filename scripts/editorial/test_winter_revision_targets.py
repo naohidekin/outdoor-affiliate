@@ -15,6 +15,7 @@ ADDITIONS = [
     ('article-010', 'rainwear-ranking'),
     ('article-043', 'autumn-camp-clothing-layering-guide'),
     ('article-42e59288744a55545f896d2d', 'montbell-light-alpine-down-parka-1101606-guide'),
+    ('e9755060-ccc7-43fe-8b60-c2563ce083da', 'winter-sleeping-bag-ranking'),
 ]
 
 
@@ -30,6 +31,24 @@ def fixture(id, slug):
 
 
 class WinterRevisionTargetsTests(unittest.TestCase):
+    def test_winter_sleeping_bag_adds_only_the_unchanged_exact_catalog_pair(self):
+        spec = fixture(*ADDITIONS[-1])
+        spec['baseArticle'].update(productIds=[], categoryId='sleeping-bag')
+        ids = ['sb-nanga-002', 'sb-nanga-003']
+        products = [dict(spec['baseProducts'][0], id=id, categoryId='sleeping-bag') for id in ids]
+        spec.update(targetProductIds=ids, baseProducts=products, candidateProducts=copy.deepcopy(products))
+        context = validated_context(spec)
+        self.assertEqual([], context['baseArticle']['productIds'])
+        self.assertEqual([], context['productPatches'])
+        self.assertEqual(context, validate_context(context))
+        wrong = copy.deepcopy(spec)
+        wrong['candidateProducts'][0]['name'] = 'different'
+        with self.assertRaisesRegex(ValueError, 'catalog rows must be unchanged'):
+            validated_context(wrong)
+        spec['targetProductIds'] = ids[::-1]
+        with self.assertRaisesRegex(ValueError, 'revision target product set invalid'):
+            validated_context(spec)
+
     def test_exact_allowlist_and_priority(self):
         self.assertEqual(EXISTING + ADDITIONS, list(TARGETS.items()))
         for id, slug in EXISTING + ADDITIONS:

@@ -8,13 +8,16 @@ import {fileURLToPath} from 'node:url';
 import {templateHashes,validatePresentation,assertTemplateFiles,assertPublicAdvice,medicalAdviceKind} from './template-context.mjs';
 const REPO=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 
+const WINTER_BAG_TARGET='e9755060-ccc7-43fe-8b60-c2563ce083da';
+const WINTER_BAG_PRODUCTS=['sb-nanga-002','sb-nanga-003'];
 const TARGETS = { 'article-024':'firepit-beginner-guide', 'article-005':'single-burner-ranking', 'article-002':'landlock-vs-landnest-shelter',
   '3082b43c-a612-4ae0-926e-8bd86c6ab84e':'autumn-camp-classic-fleece-comparison',
   'winter-camp-heating-comparison-p1':'winter-camp-heating-comparison',
   'camp-kerosene-stove-8xzl2p':'camp-kerosene-stove-comparison',
   'article-010':'rainwear-ranking',
   'article-043':'autumn-camp-clothing-layering-guide',
-  'article-42e59288744a55545f896d2d':'montbell-light-alpine-down-parka-1101606-guide' };
+  'article-42e59288744a55545f896d2d':'montbell-light-alpine-down-parka-1101606-guide',
+  [WINTER_BAG_TARGET]:'winter-sleeping-bag-ranking' };
 const EDIT = new Set(['title','content','excerpt','metaDescription','faqs','tags','productIds','author','generationMeta']);
 const PRODUCT_EDIT = new Set(['name','brand','specs','imageUrl','affiliateUrl','amazonUrl','price','description','rating','availability','updatedAt','yahooUrl']);
 const INTENT_FACETS = {
@@ -122,12 +125,16 @@ function binding(input,deps) {
   check(a.author===(base.author || base.generationMeta?.editorialRuntime?.author || 'ギア男'),'revision author changed');
   check(detectMedicalRisks([a.title,a.content,JSON.stringify(a.faqs||[])].join('\n')).length===0,'medical-risk revision requires separate review');
   const ids=c.targetProductIds;
+  const addWinterProducts=c.analysisBinding===undefined&&base.id===WINTER_BAG_TARGET&&
+    base.categoryId==='sleeping-bag'&&equal(base.productIds,[])&&equal(ids,WINTER_BAG_PRODUCTS);
   check(Array.isArray(base.productIds) && Array.isArray(ids) && ids.length>0 && ids.length<=20 && new Set(ids).size===ids.length
-    && ids.every(id=>typeof id==='string' && base.productIds.includes(id)) && equal(a.productIds,ids),'revision product selection changed');
+    && ids.every(id=>typeof id==='string' && (base.productIds.includes(id)||addWinterProducts)) && equal(a.productIds,ids),'revision product selection changed');
   check(record(c.productRemovalReasons) && equal(Object.keys(c.productRemovalReasons).sort(),base.productIds.filter(id=>!ids.includes(id)).sort())
     && Object.values(c.productRemovalReasons).every(s=>typeof s==='string' && s.trim()),'removed product reasons required');
   check(Array.isArray(c.baseProducts) && Array.isArray(c.candidateProducts) && equal(b.products,c.candidateProducts)
     && equal(c.baseProducts.map(p=>p.id),ids) && equal(c.candidateProducts.map(p=>p.id),ids),'exact product snapshots required');
+  if(addWinterProducts)check(equal(c.baseProducts,c.candidateProducts)&&c.baseProducts.every(p=>p.categoryId==='sleeping-bag'),
+    'winter sleeping bag catalog rows must be unchanged');
   const patches=[];
   for(let i=0;i<ids.length;i++) {
     const old=c.baseProducts[i], next=c.candidateProducts[i];productRow(old);productRow(next);
