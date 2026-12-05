@@ -9,7 +9,9 @@ export async function callSlack(input, {token, fetcher = fetch} = {}) {
   if (!['chat.postMessage', 'conversations.replies', 'auth.test'].includes(method)) throw Error('slack_method_forbidden');
   if (method !== 'auth.test' && data?.channel !== scope.channel_id) throw Error('slack_channel_mismatch');
   if (method === 'chat.postMessage') {
-    if (data.thread_ts !== scope.thread_ts || data.unfurl_links !== false || data.unfurl_media !== false || data.parse !== 'none') throw Error('slack_route_mismatch');
+    const parent = !('thread_ts' in data) && !('blocks' in data) && data.mrkdwn === false &&
+      typeof data.text === 'string' && data.text.startsWith('記事別スレッド｜') && data.text.length <= 256;
+    if ((!parent && data.thread_ts !== scope.thread_ts) || data.unfurl_links !== false || data.unfurl_media !== false || data.parse !== 'none') throw Error('slack_route_mismatch');
     if (typeof data.text !== 'string' || !data.text || data.text.length > 35000) throw Error('slack_text_invalid');
     if (JSON.stringify(data).match(/xox[baprs]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+/)) throw Error('slack_secret_in_payload');
   }

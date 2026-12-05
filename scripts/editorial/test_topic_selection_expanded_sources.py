@@ -1,4 +1,4 @@
-"""Synthetic bounded HTML contracts for the nine fixed official sources; no IO/network."""
+"""Synthetic bounded HTML contracts for fixed official sources; no network."""
 import copy
 import json
 from pathlib import Path
@@ -18,6 +18,7 @@ SOFT = 'https://www.montbell.jp/generalpage/disp.php?id=504'
 class ExpandedPrimarySourceTests(unittest.TestCase):
     def setUp(self):
         self.blocks = {
+            topics.THERMAREST_PAD_GUIDE_URL: ['R-value is additive; you can stack two pads.'],
             'https://www.coleman.co.jp/customersupport/faq/': ['テントの汚れを落として十分に乾燥してから保管します。'],
             SNOW: ['撤収後の道具は十分に乾燥させてから保管することを確認します。'],
             'https://www.montbell.jp/generalpage/disp.php?id=507': ['レイヤリングは肌着、中間着、上着を重ねる考え方です。'],
@@ -52,16 +53,17 @@ class ExpandedPrimarySourceTests(unittest.TestCase):
             return topics.collect_primary_sources(request or self.request, period='2026-11-20',
                 output_path=Path(directory) / 'sources.json', now=NOW)
 
-    def test_nine_exact_urls_have_unique_explicit_ids_and_unchanged_old_scopes(self):
+    def test_exact_urls_have_unique_explicit_ids_and_unchanged_old_scopes(self):
         feed = self.collect()
         self.assertEqual('verified', feed['status'])
         self.assertEqual(set(topics.PUBLIC_SOURCE_ALLOWLIST), set(self.calls))
-        self.assertEqual(9, len(set(s['id'] for s in feed['sources'])))
+        self.assertEqual(10, len(set(s['id'] for s in feed['sources'])))
         by_url = {s['url']: s for s in feed['sources']}
         self.assertEqual('public:coleman-care', by_url['https://www.coleman.co.jp/customersupport/faq/']['id'])
         self.assertEqual('public:coleman-synthetic-wash', by_url[WASH]['id'])
         self.assertEqual('public:thermos-product-parts', by_url[PARTS]['id'])
         self.assertEqual('public:thermos-parts-product', by_url[PRODUCT]['id'])
+        self.assertEqual('public:thermarest-pad-r-value-stacking', by_url[topics.THERMAREST_PAD_GUIDE_URL]['id'])
         self.assertEqual(['tent-care', 'camp-care', 'layering-concept-only'],
                          [s['scope'] for s in feed['sources'][:3]])
         self.assertEqual('softshell-roles-only', by_url[SOFT]['scope'])

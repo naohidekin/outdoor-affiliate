@@ -250,6 +250,18 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ledger.decide(self.event(old), SCOPE, NOW)
 
+    def test_article_thread_is_bound_to_the_delivered_request(self):
+        job = self.draft()
+        self.ledger.record_review(job['id'], job['revision'], self.review(job))
+        request = self.ledger.create_request(job['id'], now=NOW)
+        thread = '1796455071.568439'
+        self.ledger.mark_delivered(request['request_id'], dict(SCOPE, thread_ts=thread), '2.0')
+        for wrong in (SCOPE['thread_ts'], '1796455072.584489'):
+            with self.assertRaisesRegex(ValueError, 'delivery scope mismatch'):
+                self.ledger.decide(self.event(request, card_ts='2.0', thread_ts=wrong), SCOPE, NOW)
+        self.ledger.decide(self.event(request, card_ts='2.0', thread_ts=thread), SCOPE, NOW)
+        self.assertIsNotNone(self.ledger.get_job(job['id'])['approval'])
+
     def test_effect_unknown_and_restart_refuse_retry(self):
         job = self.approved()
         self.assertTrue(self.ledger.claim_effect(job['id'], 'publish'))

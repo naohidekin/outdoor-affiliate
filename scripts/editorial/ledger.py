@@ -1731,7 +1731,9 @@ class Ledger:
 
     def decide(self, event, scope, now=None):
         now = timestamp(now)
-        require(all(scope.get(k) and event.get(k) == scope[k] for k in SCOPE), 'scope mismatch')
+        require(scope.get('thread_ts') and
+                all(scope.get(k) and event.get(k) == scope[k] for k in SCOPE if k != 'thread_ts'),
+                'scope mismatch')
         require(event['user_id'] == self.owner_id, 'owner mismatch')
         require(bool(event.get('event_id')), 'event id required')
         with self._tx() as db:
@@ -1744,7 +1746,8 @@ class Ledger:
             require(row is not None, 'unknown request')
             req = json.loads(row[0])
             require(req['status'] == 'delivered' and req['card_ts'] == event.get('card_ts'), 'undelivered or stale request')
-            require(all(req['scope'][k] == scope[k] for k in SCOPE), 'delivery scope mismatch')
+            require(all(req['scope'].get(k) and req['scope'][k] == event.get(k) for k in SCOPE),
+                    'delivery scope mismatch')
             require(now < timestamp(req['expires_at']), 'request expired')
             require(all(isinstance(event.get(k), str) and hmac.compare_digest(event[k].encode('utf-8'), req[k].encode('utf-8'))
                         for k in ('nonce', 'manifest_hash', 'article_id')), 'request payload mismatch')

@@ -1,4 +1,5 @@
 """Slack-only article delivery through the existing authenticated receiver."""
+import copy
 import hashlib
 import html
 import json
@@ -66,6 +67,7 @@ class Slack:
         self.social_posting_enabled = config.get('socialPostingEnabled') is True
         self.execution_suspended = (config.get('executionPolicy') or {}).get('suspended') is True
         self.node = config.get('node', 'node')
+        self._custom_call = call
         self._call = call or self._node_call
         self._next_post = 0
         self.state_root = Path(config['stateRoot']) if config.get('stateRoot') else None
@@ -95,13 +97,73 @@ class Slack:
         except (subprocess.SubprocessError, OSError, ValueError):
             raise ValueError('slack_delivery_unverified') from None
 
-    def post(self, text, blocks=None):
+    def _scoped(self, thread_ts):
+        result = copy.copy(self)
+        result.scope = dict(self.scope, thread_ts=thread_ts)
+        result._call = self._custom_call or result._node_call
+        return result
+
+    def article_thread(self, article, known_parents):
+        from reporting import _atomic
+        slug = article.get('slug')
+        ts_pattern = r'\d{10}\.\d{1,6}'
+        if (self.state_root is None or not isinstance(slug, str)
+                or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', slug)
+                or not isinstance(known_parents, dict)):
+            raise ValueError('slack_article_thread_invalid')
+        folder = self.state_root / 'slack-article-threads'
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / (slug + '.json')
+        if folder.is_symlink() or path.is_symlink():
+            raise ValueError('slack_article_thread_invalid')
+        binding = {'slug': slug, 'channel_id': self.scope['channel_id']}
+        if path.exists():
+            old = json.loads(path.read_text())
+            if (not isinstance(old, dict) or old.get('status') != 'verified'
+                    or any(old.get(k) != v for k, v in binding.items())
+                    or not isinstance(old.get('thread_ts'), str)
+                    or not re.fullmatch(ts_pattern, old['thread_ts'])):
+                raise ValueError('slack_article_thread_requires_reconciliation')
+            if slug in known_parents and known_parents[slug] != old['thread_ts']:
+                raise ValueError('slack_article_thread_conflict')
+            return self._scoped(old['thread_ts'])
+        thread_ts = known_parents.get(slug)
+        if thread_ts is not None and (not isinstance(thread_ts, str)
+                                      or not re.fullmatch(ts_pattern, thread_ts)):
+            raise ValueError('slack_article_thread_invalid')
+        if thread_ts is None:
+            title = ' '.join(article['title'].split())[:220]
+            # Runtime's lease serializes article delivery. Persist before any send.
+            _atomic(path, dict(binding, status='in_flight'))
+            thread_ts = self.post('記事別スレッド｜' + title, parent=True)['message_ts']
+        elif thread_ts != self.scope['thread_ts'] and list(known_parents.values()).count(thread_ts) == 1:
+            self._scoped(thread_ts)._read_message(thread_ts, parent=True)
+        else:
+            raise ValueError('slack_article_thread_conflict')
+        _atomic(path, dict(binding, status='verified', thread_ts=thread_ts))
+        return self._scoped(thread_ts)
+
+    def _read_message(self, ts, *, parent=False):
+        observed = self._call('conversations.replies', {'channel': self.scope['channel_id'],
+            'ts': self.scope['thread_ts'], 'oldest': ts, 'latest': ts, 'inclusive': True, 'limit': 100})
+        message = next((m for m in observed.get('messages', []) if m.get('ts') == ts), None)
+        expected_thread = ts if parent else self.scope['thread_ts']
+        actual_thread = message.get('thread_ts', ts if parent else None) if message else None
+        if not message or actual_thread != expected_thread:
+            raise ValueError('slack_readback_missing')
+        return message
+
+    def post(self, text, blocks=None, *, parent=False):
         secret = r'xox[baprs]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+'
         if re.search(secret, text) or (blocks and re.search(secret, json.dumps(blocks, ensure_ascii=False))):
             raise ValueError('secret_in_slack_text')
         data = {'channel': self.scope['channel_id'], 'thread_ts': self.scope['thread_ts'],
                 'text': text, 'parse': 'none', 'unfurl_links': False, 'unfurl_media': False,
                 'link_names': False, 'mrkdwn': False}
+        if parent:
+            if blocks or not text.startswith('記事別スレッド｜'):
+                raise ValueError('slack_article_parent_invalid')
+            data.pop('thread_ts')
         if blocks:
             data['blocks'] = blocks
         time.sleep(max(0, self._next_post - time.monotonic()))
@@ -111,11 +173,9 @@ class Slack:
         if not re.fullmatch(r'\d{10}\.\d{1,6}', ts) or sent.get('channel') != self.scope['channel_id']:
             raise ValueError('slack_send_result_unknown')
         self._receipt(ts, 'sent_unverified', data)
-        observed = self._call('conversations.replies', {'channel': self.scope['channel_id'],
-            'ts': self.scope['thread_ts'], 'oldest': ts, 'latest': ts, 'inclusive': True, 'limit': 100})
-        message = next((m for m in observed.get('messages', []) if m.get('ts') == ts), None)
-        if not message or message.get('thread_ts') != self.scope['thread_ts']:
-            raise ValueError('slack_readback_missing')
+        message = (self._scoped(ts) if parent else self)._read_message(ts, parent=parent)
+        if parent and message.get('user') != self.scope['bot_user_id']:
+            raise ValueError('slack_article_parent_invalid')
         # Slack normalizes fallback newlines and entity-encodes visible text.
         normalize = lambda t: str(t).replace('\n', ' ')
         if normalize(html.unescape(str(message.get('text')))) != normalize(text):

@@ -12,6 +12,47 @@ from presentation import article_body
 
 
 class SlackTests(unittest.TestCase):
+    def test_article_parent_reuse_and_isolated_receipts(self):
+        posts = {}
+        known = '1796455071.568439'
+
+        def call(method, data):
+            if method == 'chat.postMessage':
+                ts = '1796455072.' + str(len(posts) + 1)
+                posts[ts] = dict(data, ts=ts, user='B')
+                return {'channel': 'C', 'ts': ts}
+            message = posts.get(data['oldest'], {'ts': known, 'text': '寝袋'})
+            return {'messages': [message]}
+
+        with tempfile.TemporaryDirectory() as root, patch('slack.time.sleep'):
+            slack = Slack(dict(self.config, stateRoot=root), call=call)
+            first = slack.article_thread({'slug': 'bag'}, {'bag': known})
+            article = {'slug': 'mat', 'title': 'マット'}
+            other = slack.article_thread(article, {})
+            again = Slack(dict(self.config, stateRoot=root), call=call).article_thread(article, {})
+            self.assertEqual(known, first.scope['thread_ts'])
+            self.assertEqual(other.scope, again.scope)
+            self.assertEqual(1, len(posts))
+            self.assertNotIn('thread_ts', next(iter(posts.values())))
+            reply = first.post('承認カード')
+            record = json.loads((Path(root) / 'slack-outbound' / (reply['message_ts'] + '.json')).read_text())
+            self.assertEqual(known, record['expected']['thread_ts'])
+            self.assertEqual('verified', record['status'])
+            self.assertEqual(self.config['slack'], slack.scope)
+
+    def test_unknown_parent_post_does_not_create_another_thread_on_retry(self):
+        with tempfile.TemporaryDirectory() as root, patch('slack.time.sleep'):
+            def fail(method, data):
+                raise ValueError('unknown')
+
+            config = dict(self.config, stateRoot=root)
+            article = {'slug': 'bag', 'title': '寝袋'}
+            with self.assertRaisesRegex(ValueError, 'unknown'):
+                Slack(config, call=fail).article_thread(article, {})
+            with self.assertRaisesRegex(ValueError, 'requires_reconciliation'):
+                Slack(config, call=self.call).article_thread(article, {})
+            self.assertIsNone(self.sent)
+
     def test_new_article_catalog_candidate_discloses_variant_and_shared_product_effect(self):
         with tempfile.TemporaryDirectory() as root:
             bundle, _, _, _ = self.alias_fixture(root)

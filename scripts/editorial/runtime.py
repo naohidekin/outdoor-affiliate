@@ -750,6 +750,7 @@ class Runtime:
                         research_context['instructions'] += (
                             ' The owner requests that this period consider a standalone knowhow proposal '
                             'on stacking two sleeping mats versus buying one insulated mat for winter camping. '
+                            'When proposing this exact topic, use the slug winter-camp-mat-stacking-vs-single-pad. '
                             'Name the gear explicitly as スリーピングマット. The cot-versus-mat GSC row, '
                             'if available, measures the related page and does not measure demand for stacking. '
                             'Use the Therm-a-Rest pad-stacking public source and relevant own-site search evidence '
@@ -2130,8 +2131,14 @@ class Runtime:
         if marker.exists():
             raise ValueError('delivery_requires_reconciliation')
         atomic(marker, {'status': 'in_flight', 'at': stamp(), 'request_id': req['request_id']})
-        parts, card = self.slack.deliver(job, req)
-        self.ledger.mark_delivered(req['request_id'], {'scope': self.config['slack'], 'parts': parts}, card)
+        delivery = self.slack
+        scope = self.config['slack']
+        if self.config.get('articleSlackThreadsEnabled') is True:
+            delivery = self.slack.article_thread(job['bundle']['article'],
+                                                  self.config.get('articleSlackThreadParents', {}))
+            scope = delivery.scope
+        parts, card = delivery.deliver(job, req)
+        self.ledger.mark_delivered(req['request_id'], {'scope': scope, 'parts': parts}, card)
         atomic(marker, {'status': 'delivered', 'at': stamp(), 'card_ts': card, 'parts': parts})
         return {'status': 'delivered', 'card_ts': card}
 
