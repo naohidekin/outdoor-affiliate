@@ -96,6 +96,23 @@ class EditorialLearningTests(unittest.TestCase):
             nov_13 = datetime(2026, 11, 13, 12, tzinfo=JST)
             self.assertIsNone(learning.read_weekly_decision(folder, nov_13))
 
+    def test_weekly_page_response_counts_overlap_once_and_does_not_attribute_an_edition(self):
+        with tempfile.TemporaryDirectory() as folder:
+            job = published_job('2026-10-15T12:00:00+09:00')
+            job['theme'] = {}
+            job['bundle']['article'].pop('generationMeta')
+            duplicate = copy.deepcopy(job)
+            duplicate['id'] = 'article-duplicate'
+            receipt = build_receipt('weekly', '2026-11-02', evidence(), [job, duplicate], NOW)
+            self.assertEqual(1, len(receipt['observations']))
+            store_receipt(folder, receipt)
+            self.assertEqual([], load_editorial_learnings(folder))
+            options = learning.weekly_options(load_editorial_learnings(
+                folder, weekly_period='2026-11-02'))
+            self.assertEqual(1, len(options))
+            self.assertEqual('overlap_unattributed', options['1']['versionWindow'])
+            self.assertIn('公開版が混在するページ集計', learning.weekly_report_section(options, None))
+
     def test_threads_preview_separates_approval_and_preserves_reviewed_media(self):
         from ledger import fingerprint
         proposal = {'platform': 'x', 'url': URL, 'text': '公開済み記事の本文',

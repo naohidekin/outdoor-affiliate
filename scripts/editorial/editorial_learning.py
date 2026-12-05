@@ -171,6 +171,7 @@ def build_receipt(kind, period, evidence, jobs, now=None):
     metric_source = {'kind': kind, 'period': period, 'current': current, 'ga4': ga4}
     source_hash = _hash(metric_source)
     candidates = []
+    weekly_pages = {}
     for job in (jobs if isinstance(jobs, list) else [])[:1000]:
         url = _article_url(job)
         published = _publication_at(job)
@@ -222,7 +223,14 @@ def build_receipt(kind, period, evidence, jobs, now=None):
             },
         }
         observation['samePeriodPeerRank'] = None
-        candidates.append(observation)
+        if kind == 'weekly':
+            previous = weekly_pages.get(url)
+            if previous is None or published > previous[0]:
+                weekly_pages[url] = (published, observation)
+        else:
+            candidates.append(observation)
+    if kind == 'weekly':
+        candidates = [row for _, row in weekly_pages.values()]
     peers = [observation for observation in candidates
              if observation['measurement']['gsc'] is not None
              and observation['measurement']['gsc']['versionWindow'] == 'current_revision_full_window'
@@ -383,7 +391,7 @@ def _safe_measurement(value):
     return result if result['gsc'] or result['ga4'] else None
 
 
-def _safe_observation(value):
+def _safe_observation(value, *, page_signals_only=False):
     if not isinstance(value, dict):
         return None
     article, quality = value.get('article'), value.get('qualityGate')
@@ -396,8 +404,10 @@ def _safe_observation(value):
     url, revision = _safe_public_url(article.get('url')), article.get('revision')
     source_receipt = article.get('sourceReceiptSha256')
     measurement = _safe_measurement(value.get('measurement'))
-    if (not url or not HASH.fullmatch(str(revision or ''))
-            or not HASH.fullmatch(str(source_receipt or '')) or not measurement):
+    if not HASH.fullmatch(str(source_receipt or '')):
+        source_receipt = None
+    if (not url or not HASH.fullmatch(str(revision or '')) or not measurement
+            or (source_receipt is None and not page_signals_only)):
         return None
     if rank is not None and (not isinstance(rank, dict) or type(rank.get('rank')) is not int
             or type(rank.get('ofMeasuredPublishedPages')) is not int
@@ -464,11 +474,11 @@ def load_editorial_learnings(root, limit=MAX_PROJECTED, *, weekly_period=None):
                 or receipt['receiptContentSha256'] != _hash(_receipt_content(receipt))):
             continue
         for observation in receipt.get('observations', [])[:MAX_OBSERVATIONS]:
-            safe = _safe_observation(observation)
+            safe = _safe_observation(observation, page_signals_only=weekly_period is not None)
             if not safe:
                 continue
             article = safe['article']
-            key = (article.get('url'), article.get('revision'))
+            key = article['url'] if weekly_period is not None else (article['url'], article['revision'])
             if key in seen:
                 continue
             selected.append({
@@ -503,7 +513,7 @@ def weekly_options(observations):
         for source, key, label in (('gsc', 'clicks', 'GSC 検索クリック'),
                                    ('ga4', 'engagedSessions', 'GA4 エンゲージのあったセッション')):
             measurement = measures.get(source)
-            if not measurement or measurement['versionWindow'] != 'current_revision_full_window':
+            if not measurement:
                 continue
             if source == 'ga4' and measurement['coverageVerified'] is not True:
                 continue
@@ -515,6 +525,7 @@ def weekly_options(observations):
                 options[str(len(options) + 1)] = {
                     'readerTopic': article['title'], 'url': article['url'], 'revision': article['revision'],
                     'metric': label, 'value': number, 'period': measurement['period'],
+                    'versionWindow': measurement['versionWindow'],
                     'metricSourceSha256': row['metricSourceSha256'],
                 }
                 break
@@ -563,9 +574,10 @@ def store_weekly_decision(root, period, options, choice):
 def weekly_report_section(options, decision):
     def describe(row):
         period = row['period']
+        scope = '公開版が混在するページ集計' if row.get('versionWindow') == 'overlap_unattributed' else 'ページ単位'
         return (f"反応があった記事のテーマ（悩みの手がかり）　{row['readerTopic']}\n"
                 f"根拠　{row['metric']} {row['value']:g}件"
-                f"（{period['startDate']}〜{period['endDate']}・ページ単位）")
+                f"（{period['startDate']}〜{period['endDate']}・{scope}）")
 
     if decision and decision['choice'] != 'hold':
         return (describe(decision['evidence']) + f"\n試す改善1つ　{decision['experiment']}"
