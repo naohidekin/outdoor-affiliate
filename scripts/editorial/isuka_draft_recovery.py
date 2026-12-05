@@ -18,6 +18,9 @@ NEW_TITLE = '冬キャンプの寝袋の選び方｜イスカ エアドライト
 
 
 def eligible(job):
+    from isuka_semantic_recovery import eligible as semantic_eligible
+    if semantic_eligible(job):
+        return True
     return (job.get('id') == JOB_ID and job.get('kind') == 'article_revision'
             and 'isukaUpdate' in job['revisionContext'] and job['stage'] == 'error'
             and (job.get('error') or {}).get('reason') in (REASON, TITLE_REASON, REFERENCE_REASON)
@@ -25,6 +28,9 @@ def eligible(job):
 
 
 def recovery_path(root, job):
+    from isuka_semantic_recovery import eligible as semantic_eligible
+    if semantic_eligible(job):
+        return root / 'isuka-semantic-recovery' / (JOB_ID + '.json')
     folder = {REASON: 'isuka-draft-recovery', TITLE_REASON: 'isuka-title-recovery',
               REFERENCE_REASON: 'isuka-reference-recovery'}[job['error']['reason']]
     if needs_reference_metadata_recovery(job):
@@ -70,15 +76,16 @@ def cached_draft(runtime, job, inputs):
 
 def cached_polish(runtime, job, inputs):
     _require_prior_failure(runtime, 'isuka-draft-recovery', TITLE_REASON)
-    if job['error']['reason'] == REFERENCE_REASON or needs_reference_metadata_recovery(job):
+    from isuka_semantic_recovery import eligible as semantic_eligible
+    if needs_nite_reference(job):
         _require_prior_failure(runtime, 'isuka-title-recovery', REFERENCE_REASON)
-    if needs_reference_metadata_recovery(job):
+    if needs_reference_metadata_recovery(job) or semantic_eligible(job):
         _require_prior_failure(runtime, 'isuka-reference-recovery', TITLE_REASON)
     return _read_paid(runtime, job, 'polish', inputs, POLISH_KEY, POLISH_HASH)
 
 
 def needs_title_correction(job):
-    return (job.get('error') or {}).get('reason') in (TITLE_REASON, REFERENCE_REASON)
+    return (job.get('error') or {}).get('reason') == TITLE_REASON or needs_nite_reference(job)
 
 
 def correct_title(article):
@@ -87,7 +94,9 @@ def correct_title(article):
 
 
 def needs_nite_reference(job):
-    return (job['error']['reason'] == REFERENCE_REASON or needs_reference_metadata_recovery(job))
+    from isuka_semantic_recovery import eligible as semantic_eligible
+    return ((job.get('error') or {}).get('reason') == REFERENCE_REASON
+            or needs_reference_metadata_recovery(job) or semantic_eligible(job))
 
 
 def bind_nite_reference(bundle, gathered, request):

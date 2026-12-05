@@ -1441,6 +1441,26 @@ class Runtime:
         if recover_isuka_draft and needs_nite_reference(job):
             bind_nite_reference(bundle, gathered, self.catalog.request)
             source_dependencies = self._source_dependencies(gathered)
+            from isuka_semantic_recovery import eligible as semantic_eligible
+            if semantic_eligible(job):
+                from isuka_semantic_recovery import bind_amazon_reference, correct_article, require_failed_review
+                require_failed_review(self, job)
+                correct_article(bundle, job['bundle'])
+                bind_amazon_reference(bundle, gathered, self.catalog.request)
+                source_dependencies = self._source_dependencies(gathered)
+                source = copy.deepcopy(bundle)
+                artifacts = self.root / 'research' / 'artifacts' / job['id'] / fingerprint(source)
+                atomic(artifacts / 'source.json', {'kind': 'source', 'bundle': source})
+                polished_stage = self._run_model_stage(job, 'polish', {
+                    **polish_inputs, 'content': source['article']['content'],
+                    'brief': copy.deepcopy(source['brief']),
+                    'dependencies': {'sourceBundle': self._source_dependencies(source),
+                                     'verifiedSource': source_dependencies,
+                                     'routes': self._model_routes()},
+                }, polish_operation, self._model_routes()['polish']['requested'])
+                polished, preservation = polished_stage['polished'], polished_stage['preservation']
+                atomic(artifacts / 'candidate.json', {'kind': 'candidate', 'candidate': polished})
+                bundle['article']['content'] = polished['content']
         return self._finish_article_review(job, context, gathered, bundle, source,
                                            preservation, polished, source_dependencies)
 
