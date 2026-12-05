@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { bundleHash, productRow, execute } from './publish.mjs';
+import { bundleHash, productRow, execute, trackDatabaseMutationBoundary } from './publish.mjs';
 import {ADVICE_SELECTOR,adviceEvidence,TEMPLATE_FILES} from './template-context.mjs';
 
 function harness({ patched = true, count = 1, absent = false } = {}) {
@@ -354,4 +354,219 @@ test('publication unknown retains failing phase without exposing raw errors',asy
   assert.deepEqual(error.diagnostic,{phase:'cache_revalidation'});
   assert.ok(!error.message.includes('secret'));return true;
  });
+});
+
+function isukaHarness() {
+ const h=harness({patched:false});
+ const b=h.input.bundle,c=b.revisionContext;
+ const cover={url:'https://db.example/storage/v1/object/public/editorial-social-cards/aa/'+'a'.repeat(64)+'.png',sha256:'a'.repeat(64),size:12,contentType:'image/png',verified:true,role:'eyecatch'};
+ const specText='イスカ エアドライト670 タン（151614）の最大長は肩幅80cm・全長213cm、収納サイズはφ20×34cm、羽毛量は670gです。';
+ const bodyPhoto={url:'https://hbb.afl.rakuten.co.jp/hgb/1e234e61.1b3d0d92.1e234e62.a786b838/?me_id=1196403&item_id=17515346&pc=https%3A%2F%2Fthumbnail.image.rakuten.co.jp%2F%400_mall%2Fnaturum%2Fcabinet%2Fgoods%2F030614%2F39_1.jpg%3F_ex%3D240x240&s=240x240&t=pict',sha256:'b'.repeat(64),size:21,contentType:'image/jpeg',verified:true,role:'product'};
+ const product={...c.baseProducts[0],id:'sb-isuka-151614',name:'イスカ エアドライト670 タン（151614）',brand:'イスカ',
+  categoryId:'sleeping-bag',specs:{model:'151614',カラー:'タン',最大長:'80×213cm',収納サイズ:'φ20×34cm',羽毛量:'670g'},imageUrl:bodyPhoto.url,
+  affiliateUrl:'https://hb.afl.rakuten.co.jp/ichiba/camp-fixture/?pc=https%3A%2F%2Fitem.rakuten.co.jp%2Fnaturum%2F3061439%2F',
+  amazonUrl:'https://www.amazon.co.jp/dp/B08HXHNL96/?tag=camp-fixture-22',price:0,description:'',rating:0,createdAt:c.baseProducts[0].updatedAt};
+ const id='e9755060-ccc7-43fe-8b60-c2563ce083da',slug='winter-sleeping-bag-ranking';
+ Object.assign(c.baseArticle,{id,slug,categoryId:'sleeping-bag',productIds:[],eyecatch:'https://images.example/old-cover.png'});
+ Object.assign(h.state.article,{id,slug,category_id:'sleeping-bag',product_ids:[],eyecatch:c.baseArticle.eyecatch,xmin:'12'});
+ Object.assign(c,{isukaUpdate:{cover,bodyPhoto},baseProducts:[],candidateProducts:[product],targetProductIds:[product.id]});
+ Object.assign(b.article,{id,slug,categoryId:'sleeping-bag',eyecatch:cover.url,productIds:[product.id],
+  content:`${specText}\n\n![イスカの製品写真](${bodyPhoto.url})\n\n写真提供：楽天市場の掲載商品ページ\n\n[楽天市場で確認する](${product.affiliateUrl}) / [Amazonで確認する](${product.amazonUrl})\n\n{{product:sb-isuka-151614}}`});
+ b.inheritedPresentationContext.slug=slug;
+ b.products=c.candidateProducts;
+ b.images=[{...cover},{...bodyPhoto,productId:product.id}];
+ h.state.products=[];
+ const seal=()=>{
+  c.baseHash=bundleHash(c.baseArticle);
+  h.input.approval.revision=h.input.revision=bundleHash(b);
+ };
+ seal();
+ h.state.events=[];
+ h.deps.isukaRoutes={storageOrigin:'https://db.example',rakutenAffiliateId:'camp-fixture',amazonPartnerTag:'camp-fixture-22'};
+ h.deps.lock=async(fn,opts)=>{h.state.events.push(opts.readOnly?'read-lock':'write-lock');return fn();};
+ h.deps.db.getProducts=async ids=>{assert.deepEqual(ids,[product.id]);return structuredClone(h.state.products);};
+ h.deps.db.patchProductCAS=async(before,insert)=>{
+  assert.equal(before,null);
+  h.state.events.push('insert');
+  if(!h.state.products.length)h.state.products.push({...structuredClone(insert),xmin:'13'});
+ };
+ const patchArticle=h.deps.db.patchPublishedCAS;
+ h.deps.db.patchPublishedCAS=async(before,patch)=>{
+  h.state.events.push('article');
+  assert.equal(before.xmin,'12');
+  assert.equal(patch.eyecatch,cover.url);
+  return patchArticle(before,patch);
+ };
+ h.deps.imageDigest=async url=>{
+  const proof=[cover,bodyPhoto].find(p=>p.url===url);
+  assert.ok(proof);
+  h.state.events.push(proof.role);
+  return {sha256:proof.sha256,size:proof.size,contentType:proof.contentType};
+ };
+ h.deps.revalidate=async(slug,category)=>{
+  assert.equal(slug,'winter-sleeping-bag-ranking');
+  assert.equal(category,'sleeping-bag');
+  h.state.events.push('cache');
+ };
+ const photoHtml=`<p>${specText}</p><p><img src="${bodyPhoto.url}" alt="イスカの製品写真"></p><p>写真提供：楽天市場の掲載商品ページ</p><p><a href="${product.affiliateUrl}">楽天</a> / <a href="${product.amazonUrl}">Amazon</a></p><div><a href="${product.affiliateUrl}">商品カード</a></div>`;
+ h.deps.publicGet=async()=>`<main><article data-review-content-sha256="${createHash('sha256').update(b.article.content).digest('hex')}"><h1>${b.article.title}</h1><img src="${cover.url}"><div id="article-reading-content">${photoHtml}${h.state.adviceHtml}</div></article></main>`;
+ return {...h,b,c,cover,bodyPhoto,product,seal};
+}
+
+test('ISUKA stage accepts absent and exact catalog rows with reads only',async()=>{
+ for(const exists of [false,true]){
+  const h=isukaHarness();
+  if(exists)h.state.products.push({...productRow(h.product),xmin:'13'});
+  const result=await execute({...h.input,action:'stage-revision'},h.deps);
+  assert.equal(result.status,'private_revision');
+  assert.deepEqual(h.state.events,['read-lock','eyecatch','product']);
+  assert.equal(h.state.products.length,Number(exists));
+ }
+});
+
+test('ISUKA pre-approval staging rejects drift in the public advice or approved image bytes',async()=>{
+ const advice=isukaHarness();
+ advice.deps.publicGet=async()=>'<main></main>';
+ await assert.rejects(execute({...advice.input,action:'stage-revision'},advice.deps),/inherited_template_context_changed_or_unavailable/);
+ assert.deepEqual(advice.state.events,['read-lock']);
+ const image=isukaHarness();
+ image.deps.imageDigest=async()=>({sha256:'f'.repeat(64),size:image.cover.size,contentType:'image/png'});
+ await assert.rejects(execute({...image.input,action:'stage-revision'},image.deps),/image bytes mismatch/);
+ assert.deepEqual(image.state.events,['read-lock']);
+});
+
+test('ISUKA stage refuses catalog conflicts',async()=>{
+ const h=isukaHarness();
+ h.state.products.push({...productRow(h.product),description:'different',xmin:'13'});
+ await assert.rejects(execute({...h.input,action:'stage-revision'},h.deps),/ISUKA product row differs/);
+ assert.deepEqual(h.state.events,['read-lock']);
+});
+
+test('ISUKA publication inserts only if absent and applies the approved cover by article CAS',async()=>{
+ for(const exists of [false,true]){
+  const h=isukaHarness();
+  if(exists)h.state.products.push({...productRow(h.product),xmin:'13'});
+  assert.equal((await execute(h.input,h.deps)).verified,true);
+  assert.deepEqual(h.state.events,['write-lock','eyecatch','product',...(exists?[]:['insert']),'article','cache','eyecatch','product']);
+  assert.deepEqual(h.state.products,[{...productRow(h.product),xmin:'13'}]);
+  assert.equal(h.state.article.eyecatch,h.cover.url);
+ }
+});
+
+test('ISUKA rejects unbound identities, image proofs and inline markup before DB reads',async()=>{
+ for(const mutate of [
+  h=>{h.b.article.slug=h.c.baseArticle.slug=h.b.inheritedPresentationContext.slug='firepit-beginner-guide';h.b.article.id=h.c.baseArticle.id='article-024';},
+  h=>{h.c.baseArticle.productIds=['sb-isuka-151614'];},
+  h=>{h.c.baseProducts=[h.product];},
+  h=>{h.c.productPatches=[{id:h.product.id}];},
+  h=>{h.product.name+=' alternate';},
+  h=>{h.product.specs.model='151615';},
+  h=>{h.product.specs.羽毛量='860g';},
+  h=>{h.product.categoryId='tent';},
+  h=>{h.product.affiliateUrl+='&pc=https%3A%2F%2Fitem.rakuten.co.jp%2Fother%2F1%2F';},
+  h=>{h.product.affiliateUrl=h.product.affiliateUrl.replace('camp-fixture','other');},
+  h=>{h.product.affiliateUrl=h.product.affiliateUrl.replace('3061439','3061440');},
+  h=>{h.product.amazonUrl=h.product.amazonUrl.replace('camp-fixture','other');},
+  h=>{h.product.amazonUrl=h.product.amazonUrl.replace('/?tag=','?tag=');},
+  h=>{h.product.yahooUrl='https://store.shopping.yahoo.co.jp/other/item.html';},
+  h=>{h.b.article.eyecatch=h.bodyPhoto.url;},
+  h=>{h.b.images[0].contentType='image/webp';},
+  h=>{h.cover.url=h.b.article.eyecatch=h.b.images[0].url=h.cover.url.replace('/aa/','/bb/');},
+  h=>{h.b.images[1].productId='different';},
+  h=>{h.bodyPhoto.verified=false;},
+  h=>{h.b.article.content=h.b.article.content.replace(h.bodyPhoto.url,h.bodyPhoto.url+'?_ex=800x800');},
+  h=>{h.b.article.content='~~~\n'+h.b.article.content+'\n~~~';},
+  h=>{h.b.article.content=h.b.article.content.replace('写真提供：楽天市場の掲載商品ページ','出典なし');},
+  h=>{h.b.article.content=h.b.article.content.replace('羽毛量は670g','羽毛量は860g');},
+  h=>{h.b.article.content=h.b.article.content.replace(h.product.affiliateUrl,h.product.amazonUrl);},
+  h=>{h.b.article.content+='\n\n[別の商品](https://www.amazon.co.jp./dp/B000000001)';},
+ ]){
+  const h=isukaHarness();mutate(h);h.seal();
+  h.deps.db.findArticles=async()=>assert.fail('invalid scope reached DB');
+  await assert.rejects(execute({...h.input,action:'stage-revision'},h.deps),/ISUKA/);
+  assert.deepEqual(h.state.events,[]);
+ }
+});
+
+test('ISUKA requires exact approval and matches fetched image types before mutation',async()=>{
+ const unapproved=isukaHarness();
+ unapproved.input.approval.revision='old';
+ await assert.rejects(execute(unapproved.input,unapproved.deps),/exact revision owner approval/);
+ assert.deepEqual(unapproved.state.events,[]);
+ const h=isukaHarness(),digest=h.deps.imageDigest;
+ h.deps.imageDigest=async url=>({...await digest(url),contentType:'image/webp'});
+ await assert.rejects(execute(h.input,h.deps),/image.*mismatch/);
+ assert.deepEqual(h.state.events,['write-lock','eyecatch']);
+ assert.equal(h.state.products.length,0);
+});
+
+test('ISUKA uncertain inserts and article CAS conflicts after insert are reconciliation cases',async()=>{
+ for(const loseInsertResponse of [false,true]){
+  const h=isukaHarness();
+  const insert=h.deps.db.patchProductCAS;
+  if(loseInsertResponse)h.deps.db.patchProductCAS=async(...args)=>{await insert(...args);throw Error('lost DB response');};
+  else h.deps.db.patchPublishedCAS=async()=>[];
+  const boundary=trackDatabaseMutationBoundary(h.deps);
+  await assert.rejects(execute(h.input,h.deps),/requires reconciliation/);
+  assert.equal(boundary.failureCode(),'publication_result_unknown');
+  assert.equal(h.state.products.length,1);
+  assert.equal(h.state.article.eyecatch,h.c.baseArticle.eyecatch);
+  assert.ok(!h.state.events.includes('cache'));
+ }
+});
+
+test('ISUKA public readback requires the original paired product photo in the reading body',async()=>{
+ const h=isukaHarness(),get=h.deps.publicGet;
+ h.deps.publicGet=async()=> (await get()).replace(
+  `<img src="${h.bodyPhoto.url}" alt="イスカの製品写真">`,'').replace('</article>',`<img src="${h.bodyPhoto.url}"></article>`);
+ await assert.rejects(execute(h.input,h.deps),error=>error.diagnostic?.phase==='public_readback');
+});
+
+test('ISUKA transport requests insert-on-absence without merging a conflicting row',async t=>{
+ const {revisionDependencies}=await import('./revision-publisher.mjs');
+ const h=isukaHarness(), calls=[];
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  calls.push({url:new URL(url),options});
+  return new Response(null,{status:201});
+ });
+ const deps=revisionDependencies({SUPABASE_URL:'https://db.example',SUPABASE_SERVICE_ROLE_KEY:'test-only',
+  RAKUTEN_AFFILIATE_ID:'camp-fixture',AMAZON_PARTNER_TAG:'camp-fixture-22'});
+ const approved=productRow(h.product);
+ assert.throws(()=>deps.db.patchProductCAS(null,{...approved,id:'different'}),/ISUKA insert identity/);
+ await deps.db.patchProductCAS(null,approved);
+ assert.equal(calls.length,1);
+ const [{url,options}]=calls;
+ assert.equal(url.pathname,'/rest/v1/products');
+ assert.equal(url.searchParams.get('on_conflict'),'id');
+ assert.equal(options.method,'POST');
+ assert.match(options.headers.Prefer,/(?:^|,)resolution=ignore-duplicates(?:,|$)/);
+ assert.deepEqual(JSON.parse(options.body),approved);
+});
+
+test('ISUKA reads back a racing insert and requires the complete approved row before article CAS',async()=>{
+ for(const matching of [true,false]){
+  const h=isukaHarness(), insert=h.deps.db.patchProductCAS;
+  h.deps.db.patchProductCAS=async(before,row)=>{
+   h.state.products.push({...row,description:matching?row.description:'concurrent revision',xmin:'14'});
+   return insert(before,row);
+  };
+  if(matching)assert.equal((await execute(h.input,h.deps)).verified,true);
+  else{
+   await assert.rejects(execute(h.input,h.deps),error=>error.diagnostic?.phase==='product_updates');
+   assert.equal(h.state.products[0].description,'concurrent revision');
+   assert.equal(h.state.article.eyecatch,h.c.baseArticle.eyecatch);
+   assert.ok(!h.state.events.includes('article'));
+  }
+ }
+});
+
+test('ISUKA checks the persisted cover after article CAS, before cache invalidation',async()=>{
+ const h=isukaHarness(), patch=h.deps.db.patchPublishedCAS;
+ h.deps.db.patchPublishedCAS=async(...args)=>{
+  const result=await patch(...args);
+  h.state.article.eyecatch=h.c.baseArticle.eyecatch;
+  return result;
+ };
+ await assert.rejects(execute(h.input,h.deps),error=>error.diagnostic?.phase==='article_readback');
+ assert.ok(!h.state.events.includes('cache'));
 });

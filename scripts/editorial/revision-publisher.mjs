@@ -1,15 +1,26 @@
 /** Targeted, revision-bound updates. Importing never performs network or writes. */
 import { articleFields, productFields, normalizeTimestamps, selectedRow, equal, requireValue as check,
-  bundleHash, productRow, verifyApprovedImages, verifyPublicHTML, sha, timestamp, productionDependencies } from './publish.mjs';
+  bundleHash, productRow, secureImageDigest, verifyApprovedImages, verifyPublicHTML, sha, timestamp, productionDependencies } from './publish.mjs';
 import { withPublicationLock, seoRoot } from '../seo/article-guard.mjs';
 import { detectMedicalRisks } from '../../src/lib/medical-review-gate.mjs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import htmlParser from 'next/dist/compiled/node-html-parser/index.js';
+import { unified } from 'unified';
+import remarkParse from 'remark-parse';
+import remarkGfm from 'remark-gfm';
 import {templateHashes,validatePresentation,assertTemplateFiles,assertPublicAdvice,medicalAdviceKind} from './template-context.mjs';
 const REPO=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 
 const WINTER_BAG_TARGET='e9755060-ccc7-43fe-8b60-c2563ce083da';
 const WINTER_BAG_PRODUCTS=['sb-nanga-002','sb-nanga-003'];
+const ISUKA_ID='sb-isuka-151614';
+const ISUKA_NAME='イスカ エアドライト670 タン（151614）';
+const ISUKA_SPECS={model:'151614',カラー:'タン',最大長:'80×213cm',収納サイズ:'φ20×34cm',羽毛量:'670g'};
+const ISUKA_PHOTO='https://hbb.afl.rakuten.co.jp/hgb/1e234e61.1b3d0d92.1e234e62.a786b838/?me_id=1196403&item_id=17515346&pc=https%3A%2F%2Fthumbnail.image.rakuten.co.jp%2F%400_mall%2Fnaturum%2Fcabinet%2Fgoods%2F030614%2F39_1.jpg%3F_ex%3D240x240&s=240x240&t=pict';
+const ISUKA_RAKUTEN_ITEM='https://item.rakuten.co.jp/naturum/3061439/';
+const ISUKA_CAPTION='写真提供：楽天市場の掲載商品ページ';
+const ISUKA_SPEC_TEXT=ISUKA_NAME+'の最大長は肩幅80cm・全長213cm、収納サイズはφ20×34cm、羽毛量は670gです。';
 const TARGETS = { 'article-024':'firepit-beginner-guide', 'article-005':'single-burner-ranking', 'article-002':'landlock-vs-landnest-shelter',
   '3082b43c-a612-4ae0-926e-8bd86c6ab84e':'autumn-camp-classic-fleece-comparison',
   'winter-camp-heating-comparison-p1':'winter-camp-heating-comparison',
@@ -104,6 +115,105 @@ function routineBinding(input,deps,c) {
     &&equal(c.productPatches,[])&&equal(c.verifiedAuthorFacts,[]),'routine products or author facts changed');
 }
 
+const parseURL=(value,base)=>typeof value==='string' && URL.canParse(value,base) ? new URL(value,base) : null;
+
+function isukaMarketLink(href) {
+  const url=parseURL(href,'https://camp-gear-lab.com');
+  if(!url)return false;
+  const host=url.hostname.replace(/\.$/,'');
+  return (/(?:^|\.)(?:rakuten\.co\.jp|amazon\.co\.jp|amazon\.com|shopping\.yahoo\.co\.jp|valuecommerce\.com)$/.test(host)
+    || ['amzn.to','amzn.asia','a.r10.to','r10.to'].includes(host)
+    || /(?:^|[.-])(?:affiliate|tracking|track|click)(?:[.-]|$)/i.test(host)
+    || /\/(?:affiliate|tracking|track-click|click)(?:\/|$)/i.test(url.pathname));
+}
+
+function validateIsukaBody(content, product) {
+  check(typeof content==='string','ISUKA body required');
+  // Match the visible Markdown paragraphs. Code, comments and unused link
+  // definitions cannot supply an approved photo or its purchase links.
+  const source=unified().use(remarkParse).use(remarkGfm).parse(content);
+  const {affiliateUrl,amazonUrl}=product;
+  const links=[affiliateUrl,amazonUrl];
+  const isPhoto=node=>node?.type==='image' && node.url===ISUKA_PHOTO && node.alt==='イスカの製品写真';
+  const paragraphText=(node,value)=>node?.type==='paragraph' && node.children.length===1
+    && node.children[0].type==='text' && node.children[0].value===value;
+  const paragraphs=source.children;
+  const blocks=paragraphs.filter((node,index)=>{
+    const caption=paragraphs[index+1], merchants=paragraphs[index+2];
+    return paragraphText(paragraphs[index-1],ISUKA_SPEC_TEXT)
+      && node.type==='paragraph' && node.children.length===1 && isPhoto(node.children[0])
+      && paragraphText(caption,ISUKA_CAPTION)
+      && merchants?.type==='paragraph' && equal(merchants.children.filter(n=>n.type==='link').map(n=>n.url),links);
+  });
+  check(blocks.length===1,'ISUKA inline photo, caption or purchase routes changed');
+  let photos=0;
+  const purchases=[];
+  for(const node of paragraphs) {
+    const remaining=[node];
+    while(remaining.length) {
+      const child=remaining.pop();
+      check(child.type!=='imageReference' && !(child.type==='html' && /<\s*(?:a|img|picture)\b/i.test(child.value)),
+        'ISUKA unsupported inline markup');
+      if(child.type==='image') {
+        check(isPhoto(child),'ISUKA unsupported inline photo');
+        photos++;
+      }
+      if(['link','definition'].includes(child.type) && isukaMarketLink(child.url)) {
+        check(child.type==='link' && links.includes(child.url),'ISUKA unsupported purchase route');
+        purchases.push(child.url);
+      }
+      if(child.children)for(const nested of child.children)remaining.push(nested);
+    }
+  }
+  check(photos===1 && equal(purchases.sort(),links.sort()),'ISUKA duplicate image or purchase route');
+}
+
+function validateIsukaBinding(bundle,deps) {
+  const {article,revisionContext:c}=bundle;
+  const base=c.baseArticle, ids=[ISUKA_ID];
+  check(!('analysisBinding' in c) && base.id===WINTER_BAG_TARGET && base.slug===TARGETS[WINTER_BAG_TARGET]
+    && base.categoryId==='sleeping-bag' && equal(base.productIds,[]) && equal(c.baseProducts,[])
+    && equal(c.productRemovalReasons,{}) && equal(c.productPatches,[]) && equal(c.targetProductIds,ids)
+    && equal(article.productIds,ids),'ISUKA revision scope invalid');
+  check(Array.isArray(c.candidateProducts) && c.candidateProducts.length===1 && equal(bundle.products,c.candidateProducts),
+    'ISUKA candidate product required');
+  const [p]=c.candidateProducts;
+  check(record(p) && p.id===ISUKA_ID && p.name===ISUKA_NAME && p.brand==='イスカ' && p.categoryId==='sleeping-bag'
+    && equal(p.specs,ISUKA_SPECS) && p.imageUrl===ISUKA_PHOTO && [undefined,null,''].includes(p.yahooUrl),
+    'ISUKA product identity changed');
+  const desired=productRow(p);
+  check(desired.updated_at && desired.created_at && Number.isInteger(desired.price)
+    && typeof desired.description==='string' && Number.isFinite(desired.rating),
+    'ISUKA complete insert snapshot required');
+
+  const config=deps.isukaRoutes;
+  const rakuten=parseURL(p.affiliateUrl);
+  check(config?.rakutenAffiliateId && /^[A-Za-z0-9_-]+-22$/.test(config.amazonPartnerTag || '')
+    && rakuten?.origin==='https://hb.afl.rakuten.co.jp' && !rakuten.username && !rakuten.password && !rakuten.hash
+    && p.affiliateUrl.startsWith('https://hb.afl.rakuten.co.jp/')
+    && rakuten.pathname==='/ichiba/'+config.rakutenAffiliateId+'/'
+    && equal([...rakuten.searchParams],[['pc',ISUKA_RAKUTEN_ITEM]])
+    && p.amazonUrl==='https://www.amazon.co.jp/dp/B08HXHNL96/?tag='+config.amazonPartnerTag,
+    'ISUKA merchant route changed');
+
+  const manifest=c.isukaUpdate;
+  check(record(manifest) && equal(Object.keys(manifest).sort(),['bodyPhoto','cover']),'ISUKA image manifest required');
+  const {cover,bodyPhoto}=manifest;
+  const fields=['contentType','role','sha256','size','url','verified'];
+  for(const proof of [cover,bodyPhoto])
+    check(record(proof) && equal(Object.keys(proof).sort(),fields) && proof.verified===true
+      && typeof proof.sha256==='string' && /^[a-f0-9]{64}$/.test(proof.sha256)
+      && Number.isSafeInteger(proof.size) && proof.size>0 && proof.size<=8*1024*1024,'ISUKA image proof invalid');
+  check(config.storageOrigin && cover.url===config.storageOrigin+'/storage/v1/object/public/editorial-social-cards/'
+    +cover.sha256.slice(0,2)+'/'+cover.sha256+'.png' && cover.role==='eyecatch' && cover.contentType==='image/png'
+    && article.eyecatch===cover.url && bodyPhoto.url===ISUKA_PHOTO && bodyPhoto.role==='product'
+    && bodyPhoto.contentType==='image/jpeg' && !Object.hasOwn(article.generationMeta??{},'socialCard'),
+    'ISUKA cover or product photo binding changed');
+  check(Array.isArray(bundle.images) && bundle.images.length===2 && bundle.images.some(i=>equal(i,cover))
+    && bundle.images.some(i=>equal(i,{...bodyPhoto,productId:ISUKA_ID})),'ISUKA approved image proofs changed');
+  validateIsukaBody(article.content,p);
+}
+
 function binding(input,deps) {
   const {bundle:b,revision} = input; const c=b?.revisionContext, base=c?.baseArticle, a=b?.article;
   check(record(c) && c.kind==='article_revision' && record(base) && record(a), 'revision binding required');
@@ -116,14 +226,18 @@ function binding(input,deps) {
   check(typeof c.changeSummary==='string' && c.changeSummary.trim() && typeof c.editorialCorrectionInstructions==='string'
     && c.editorialCorrectionInstructions.trim(), 'revision specification required');
   check(Array.isArray(c.verifiedAuthorFacts) && c.verifiedAuthorFacts.every(f=>typeof f==='string' && f.trim() && a.content.includes(f)), 'author fact missing');
+  const isuka=Object.hasOwn(c,'isukaUpdate');
+  if(isuka)validateIsukaBinding(b,deps);
   for (const key of new Set([...Object.keys(base),...Object.keys(a)]))
-    if(!EDIT.has(key)) check(equal(base[key]??null,a[key]??null),'protected revision article field changed');
+    if(!EDIT.has(key) && !(isuka && key==='eyecatch')) check(equal(base[key]??null,a[key]??null),'protected revision article field changed');
   check(Object.keys(a).every(k=>k in articleFields || k==='author'),'unsupported revision article field');
   const oldMeta={...(base.generationMeta||{})}, nextMeta={...(a.generationMeta||{})};
   delete oldMeta.socialCard;delete nextMeta.socialCard;
   check(equal(oldMeta,nextMeta),'unrelated generation metadata changed');
   check(a.author===(base.author || base.generationMeta?.editorialRuntime?.author || 'ギア男'),'revision author changed');
   check(detectMedicalRisks([a.title,a.content,JSON.stringify(a.faqs||[])].join('\n')).length===0,'medical-risk revision requires separate review');
+  check(!('productOverrides' in b) && !('productPatches' in b) && !(isuka && 'baseProductRows' in b),'unbound product patches refused');
+  if(isuka)return c;
   const ids=c.targetProductIds;
   const addWinterProducts=c.analysisBinding===undefined&&base.id===WINTER_BAG_TARGET&&
     base.categoryId==='sleeping-bag'&&equal(base.productIds,[])&&equal(ids,WINTER_BAG_PRODUCTS);
@@ -149,7 +263,6 @@ function binding(input,deps) {
     }
   }
   check(equal(c.productPatches,patches),'approved product patches changed');
-  check(!('productOverrides' in b) && !('productPatches' in b),'unbound product patches refused');
   const imageProofs=b.images;
   check(Array.isArray(imageProofs) && imageProofs.length<=41 && b.products.every(p=>imageProofs.some(i=>i.productId===p.id && i.url===p.imageUrl && i.verified===true)), 'product image binding required');
   if(a.generationMeta?.socialCard){
@@ -195,27 +308,55 @@ async function verifyInheritedPresentation(input,deps,html) {
   assertPublicAdvice(context,currentHTML);
 }
 
+async function isukaProductExists(db,desired) {
+  const rows=await db.getProducts([ISUKA_ID]);
+  check(Array.isArray(rows) && rows.length<=1,'ISUKA catalog lookup invalid');
+  if(!rows.length)return false;
+  check(equal(selectedRow(rows[0],productFields),desired),'ISUKA product row differs from approved snapshot');
+  return true;
+}
+
+async function verifyRevisionImages(input,deps) {
+  const update=input.bundle.revisionContext.isukaUpdate;
+  if(!update)return verifyApprovedImages(input.bundle,deps.imageDigest);
+  return verifyApprovedImages(input.bundle,async url=>{
+    const proof=url===update.cover.url ? update.cover : update.bodyPhoto;
+    const actual=await (deps.imageDigest ?? secureImageDigest)(url);
+    check(actual?.contentType===proof.contentType,'ISUKA approved image type mismatch');
+    return actual;
+  });
+}
+
 export async function executeRevision(input,deps) {
   const c=binding(input,deps), publishing=input.action==='publish-revision';
   if(publishing)check(record(input.approval) && input.approval.revision===input.revision && typeof input.approval.approverId==='string'
     && input.approval.approverId && record(input.approval.evidence) && Object.keys(input.approval.evidence).length,'exact revision owner approval required');
   check(deps.db && deps.lock,'revision dependencies required');
+  const isuka=c.isukaUpdate;
+  const newProduct=isuka ? productRow(c.candidateProducts[0]) : null;
   return deps.lock(async()=>{
     binding(input,deps);
     const found=await deps.db.findArticles(c.baseArticle.id,c.baseArticle.slug);
     check(found.length===1 && equal(selectedRow(found[0],articleFields),row(c.baseArticle)),'published article baseline changed');
-    const {pending}=await productsBaseOrCandidate(deps.db,c.baseProducts,c.candidateProducts); // ALL checked before first public write.
+    const productMissing=isuka && !await isukaProductExists(deps.db,newProduct);
+    const {pending}=isuka ? {pending:[]} : await productsBaseOrCandidate(deps.db,c.baseProducts,c.candidateProducts);
+    if(publishing || isuka) {
+      await verifyInheritedPresentation(input,deps);
+      await verifyRevisionImages(input,deps);
+    }
     if(!publishing)return {status:'private_revision',articleId:c.baseArticle.id,revision:input.revision};
-    await verifyInheritedPresentation(input,deps); // Template and current public DOM before ANY mutation.
-    await verifyApprovedImages(input.bundle,deps.imageDigest);
     const affected=c.productPatches.length ? await deps.db.findProductArticles(c.productPatches.map(p=>p.id)) : [];
     check(Array.isArray(affected) && affected.length<=500,'affected article cache scope unavailable');
     const candidate=row(input.bundle.article);
     candidate.generation_meta={...(input.bundle.article.generationMeta||{}),editorialRuntime:{revision:input.revision,author:input.bundle.article.author}};
     candidate.updated_at=(deps.now||timestamp)();
     const patch=Object.fromEntries(['title','content','excerpt','meta_description','faqs','tags','product_ids','generation_meta','updated_at'].map(k=>[k,candidate[k]]));
+    if(isuka)patch.eyecatch=candidate.eyecatch;
     let phase='product_updates';
     try {
+      if(productMissing && !await isukaProductExists(deps.db,newProduct)) {
+        await deps.db.patchProductCAS(null,newProduct);
+      }
       for(const change of c.productPatches.filter(p=>pending.includes(p.id))) {
         const base=c.baseProducts.find(p=>p.id===change.id),desired=c.candidateProducts.find(p=>p.id===change.id);
         const fresh=await productsBaseOrCandidate(deps.db,[base],[desired]);
@@ -245,7 +386,7 @@ export async function executeRevision(input,deps) {
       phase='public_readback';
       await verifyRevisionPublicReadback(input,deps,url);
       phase='image_readback';
-      await verifyApprovedImages(input.bundle,deps.imageDigest);
+      await verifyRevisionImages(input,deps);
       const inherited=input.bundle.inheritedPresentationContext;
       const inheritedReadback=inherited.kind==='unchanged_medical_advice'
         ?{inheritedAdviceDomSha256:inherited.domSha256}
@@ -259,6 +400,30 @@ export async function executeRevision(input,deps) {
   },{readOnly:!publishing});
 }
 
+function verifyIsukaPublicHTML(html,bundle) {
+  check(typeof html==='string','ISUKA public HTML required');
+  const document=htmlParser.parse(html.replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,''));
+  const markers=document.querySelectorAll('[data-review-content-sha256]');
+  const articles=document.querySelectorAll('main article[data-review-content-sha256]');
+  check(articles.length===1 && markers.length===1 && markers[0]===articles[0]
+    && verifyPublicHTML(articles[0].outerHTML,bundle),'ISUKA public article proof mismatch');
+  const bodies=articles[0].querySelectorAll('#article-reading-content');
+  check(bodies.length===1,'ISUKA public article body missing');
+  const body=bodies[0];
+  const matches=body.querySelectorAll('p img').filter(img=>img.getAttribute('src')===ISUKA_PHOTO
+    && img.getAttribute('alt')==='イスカの製品写真');
+  const photo=matches[0]?.parentNode, caption=photo?.nextElementSibling, merchants=caption?.nextElementSibling;
+  const links=[bundle.products[0].affiliateUrl,bundle.products[0].amazonUrl];
+  check(matches.length===1 && photo.tagName==='P' && photo.previousElementSibling?.text===ISUKA_SPEC_TEXT
+    && caption?.tagName==='P' && caption.text===ISUKA_CAPTION
+    && merchants?.tagName==='P' && equal(merchants.querySelectorAll('a').map(a=>a.getAttribute('href')),links)
+    && body.querySelectorAll('a').every(anchor=>{
+      const href=anchor.getAttribute('href');
+      return !isukaMarketLink(href) || links.includes(href);
+    }),
+    'ISUKA public inline photo or purchase routes mismatch');
+}
+
 // Retry only reads after cache invalidation, never a product/article mutation.
 export async function verifyRevisionPublicReadback(input,deps,url) {
   const delays=deps.publicReadbackDelays ?? [0];
@@ -268,7 +433,8 @@ export async function verifyRevisionPublicReadback(input,deps,url) {
     if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
     try {
       const html=await deps.publicGet(url);
-      check(verifyPublicHTML(html,input.bundle),'revision public HTML mismatch');
+      if(input.bundle.revisionContext.isukaUpdate)verifyIsukaPublicHTML(html,input.bundle);
+      else check(verifyPublicHTML(html,input.bundle),'revision public HTML mismatch');
       await verifyInheritedPresentation(input,deps,html);
       return html;
     } catch(error){last=error;}
@@ -279,17 +445,19 @@ export async function verifyRevisionPublicReadback(input,deps,url) {
 export function revisionDependencies(env) {
   const base=productionDependencies(env), origin=new URL(env.SUPABASE_URL).origin;
   const headers={apikey:env.SUPABASE_SERVICE_ROLE_KEY,Authorization:'Bearer '+env.SUPABASE_SERVICE_ROLE_KEY,'Content-Type':'application/json'};
-  async function request(table,query,patch) {
+  async function request(table,query,patch,{insert=false}={}) {
     let response;
     const operation='db_'+(patch?'patch_':'read_')+table;
     try {response=await fetch(origin+'/rest/v1/'+table+'?'+new URLSearchParams(query),{
-      headers:{...headers,...(patch?{Prefer:'return=representation,handling=strict'}:{})},
-      ...(patch?{method:'PATCH',body:JSON.stringify(patch)}:{}),redirect:'error',signal:AbortSignal.timeout(25000)});
+      headers:{...headers,...(patch?{Prefer:insert
+        ?'return=minimal,resolution=ignore-duplicates,handling=strict':'return=representation,handling=strict'}:{})},
+      ...(patch?{method:insert?'POST':'PATCH',body:JSON.stringify(patch)}:{}),redirect:'error',signal:AbortSignal.timeout(25000)});
       if(!response.ok) {
         let dbCode;try{const body=await response.json();if(/^[A-Z0-9]{5}$/.test(body?.code||''))dbCode=body.code;}catch{}
         const error=Error('revision database request failed');
         error.diagnostic={operation,httpStatus:response.status,...(dbCode?{dbCode}:{})};throw error;
       }
+      if(insert)return;
       return await response.json();
     } catch(error) {
       if(error?.diagnostic)throw error;
@@ -316,8 +484,17 @@ export function revisionDependencies(env) {
   async function patchVersioned(table,before,query,patch) {
     return request(table,{...query,xmin:'eq.'+version(before)},patch);
   }
-  base.db.patchProductCAS=(before,patch)=>patchVersioned('products',before,{id:'eq.'+before.id,updated_at:'eq.'+before.updated_at,
-    category_id:before.category_id===null?'is.null':'eq.'+before.category_id,select:Object.values(productFields).join(',')},patch);
+  base.db.patchProductCAS=(before,patch)=>{
+    // Null is the expected absent version. Keep the insert in the publisher's
+    // tracked product CAS boundary and never overwrite a concurrent insert.
+    if(before===null) {
+      check(patch.id===ISUKA_ID,'ISUKA insert identity required');
+      return request('products',{on_conflict:'id'},patch,{insert:true});
+    }
+    return patchVersioned('products',before,{id:'eq.'+before.id,updated_at:'eq.'+before.updated_at,
+      category_id:before.category_id===null?'is.null':'eq.'+before.category_id,select:Object.values(productFields).join(',')},patch);
+  };
+  base.isukaRoutes={storageOrigin:origin,rakutenAffiliateId:env.RAKUTEN_AFFILIATE_ID,amazonPartnerTag:env.AMAZON_PARTNER_TAG};
   base.db.patchPublishedCAS=(before,patch)=>patchVersioned('articles',before,{id:'eq.'+before.id,slug:'eq.'+before.slug,status:'eq.published',
     updated_at:'eq.'+before.updated_at,created_at:'eq.'+before.created_at,published_at:'eq.'+before.published_at,
     select:Object.values(articleFields).join(',')},patch);

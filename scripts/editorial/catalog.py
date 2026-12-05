@@ -776,6 +776,9 @@ class Catalog:
         ids = binding['targetProductIds']
         if theme.get('slug') != binding['baseArticle']['slug'] or theme.get('productIds') != ids:
             raise CatalogError('revision product selection not bound')
+        if 'isukaUpdate' in binding:
+            from isuka_revision_source import gather
+            return self._public(gather(self, theme, catalog, binding))
         # The exact same per-product verification runs, including unknown models and brands.
         public = dict(catalog, products=binding['candidateProducts'])
         parts = [self.gather(dict(theme, productIds=[pid]), public) for pid in ids]

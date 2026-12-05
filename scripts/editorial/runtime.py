@@ -1145,11 +1145,59 @@ class Runtime:
         return {'status': 'completed' if results else resolved['status'], 'articles': results,
                 'batchId': manifest['batchId']}
 
+    @staticmethod
+    def _require_revision_product_baseline(binding, products):
+        live_products = {p['id']: p for p in products}
+        if any(live_products.get(p['id']) != p for p in binding['baseProducts']):
+            raise ValueError('revision_live_product_baseline_changed')
+        if 'isukaUpdate' in binding:
+            candidate = binding['candidateProducts'][0]
+            existing = [p for p in products if p.get('id') == candidate['id']]
+            if not existing:
+                return
+            if len(existing) == 1:
+                from revisions import _aware
+                current = existing[0]
+                timestamp_fields = ('createdAt', 'updatedAt')
+                if (all(current.get(key) == candidate.get(key)
+                        for key in (current.keys() | candidate.keys()) - set(timestamp_fields))
+                        and all(_aware(current.get(key)) == _aware(candidate[key])
+                                for key in timestamp_fields)):
+                    return
+            raise ValueError('revision_live_product_baseline_changed')
+
+    def _require_isuka_origin_and_routes(self, binding):
+        storage = urlsplit(self.env.get('SUPABASE_URL', ''))
+        cover = urlsplit(binding['isukaUpdate']['cover']['url'])
+        if (cover.scheme, cover.netloc) != (storage.scheme, storage.netloc):
+            raise ValueError('ISUKA cover storage origin changed')
+        product = binding['candidateProducts'][0]
+        rakuten_id = self.env.get('RAKUTEN_AFFILIATE_ID')
+        amazon_tag = self.env.get('AMAZON_PARTNER_TAG')
+        if (not rakuten_id or not amazon_tag
+                or urlsplit(product['affiliateUrl']).path != f'/ichiba/{rakuten_id}/'
+                or urlsplit(product['amazonUrl']).query != f'tag={amazon_tag}'):
+            raise ValueError('ISUKA retailer account binding changed')
+
+    @staticmethod
+    def _isuka_images(binding, gathered):
+        proofs = [binding['isukaUpdate']['cover'],
+                  dict(binding['isukaUpdate']['bodyPhoto'], productId=binding['targetProductIds'][0])]
+        observed = gathered.get('images')
+        if (not isinstance(observed, list) or len(observed) != len(proofs)
+                or any(sum(isinstance(item, dict) and
+                           all(item.get(key) == value for key, value in proof.items())
+                           and item.get('verified') is True for item in observed) != 1
+                       for proof in proofs)):
+            raise ValueError('ISUKA image readback differs from revision manifest')
+        return copy.deepcopy(proofs)
+
     def _make_article(self, job, context, *, prepared_revision_source=None):
         self._require_running()
         self.ledger.assert_not_owner_held(job['id'])
         context = self._wise_context(context)
         revision = job.get('kind') == 'article_revision'
+        isuka = revision and 'isukaUpdate' in (job.get('revisionContext') or {})
         corrected = 'catalogCorrectionContext' in job
         nonproduct = (not revision and not corrected and job.get('theme', {}).get('productIds') == []
                       and mixed_period(job.get('week')))
@@ -1168,9 +1216,11 @@ class Runtime:
             live = next((a for a in context.get('revisionArticles', context.get('articles', [])) if a.get('id') == base['id']), None)
             if live is None or fingerprint(live) != binding['baseHash']:
                 raise ValueError('revision_live_baseline_changed')
-            live_products = {p['id']: p for p in context['products']}
-            if any(live_products.get(p['id']) != p for p in binding['baseProducts']):
-                raise ValueError('revision_live_product_baseline_changed')
+            self._require_revision_product_baseline(binding, context['products'])
+            if isuka:
+                self._require_isuka_origin_and_routes(binding)
+                if prepared_revision_source is not None:
+                    raise ValueError('ISUKA requires fresh revision source verification')
             if prepared_revision_source is None:
                 gathered = self.catalog.gather_revision(job['theme'], context, binding)
             else:
@@ -1185,6 +1235,25 @@ class Runtime:
             gathered.update(existingArticle=public_source,
                             editorialCorrectionInstructions=binding['editorialCorrectionInstructions'],
                             verifiedAuthorFacts=copy.deepcopy(binding['verifiedAuthorFacts']))
+            if isuka:
+                from revisions import ISUKA_PRESERVE_START, ISUKA_PRESERVE_END
+                isuka_images = self._isuka_images(binding, gathered)
+                if (gathered.get('products') != binding['candidateProducts']
+                        or gathered.get('catalog') != binding['candidateProducts']):
+                    raise ValueError('ISUKA gathered product differs from revision manifest')
+                lower, upper = ARTICLE_LENGTHS['guide']
+                gathered['editorialCorrectionInstructions'] += (
+                    '\nWrite a winter sleeping-bag selection guide with brief.format guide. '
+                    'Discuss only the verified ISUKA Air Dryght 670 Tan as a named product. '
+                    'Keep the existing winter selection and equipment safety scope. '
+                    'The separate doctor-advice panel is inherited and must not be copied into the prose. '
+                    'Exclude all fill-power (フィルパワー / FP) claims. '
+                    'Leave product photos, captions, retailer links and the verbatim product-spec paragraph '
+                    'to the runtime. Aim for 3800–4400 decoded characters to leave room within '
+                    f'the {lower}–{upper} character guide limit after insertion. Include the exact '
+                    'selected product shortcode on its own paragraph where the ISUKA specs and links belong. '
+                    f'Copy any full blocks between {ISUKA_PRESERVE_START} and {ISUKA_PRESERVE_END} '
+                    'verbatim as visible Markdown at paragraph boundaries. Omit the marker lines.')
             if binding.get('analysisBinding') is not None:
                 from existing_update_preparation import public_revision_reference
                 reference = public_revision_reference(base)
@@ -1277,8 +1346,27 @@ class Runtime:
             article.update({key: draft[key] for key in EDIT_FIELDS})
             article.update(author=draft['author'], productIds=list(binding['targetProductIds']))
             bundle.update(article=article, revisionContext=copy.deepcopy(binding))
+            protected = list(binding['verifiedAuthorFacts'])
+            if isuka:
+                from revisions import ISUKA_PRODUCT_ID, isuka_body_block, isuka_preserved_sections
+                shortcode = '{{product:' + ISUKA_PRODUCT_ID + '}}'
+                paragraphs = article['content'].strip().split('\n\n')
+                if paragraphs.count(shortcode) != 1 or bundle['brief'].get('format') != 'guide':
+                    raise ValueError('ISUKA guide requires one standalone product shortcode')
+                block = isuka_body_block(binding)
+                paragraphs.insert(paragraphs.index(shortcode), block)
+                article['content'] = '\n\n'.join(paragraphs)
+                lower, upper = ARTICLE_LENGTHS['guide']
+                if not lower <= len(article['content']) <= upper:
+                    raise ValueError('Article length outside existing SKILL limits')
+                article['eyecatch'] = binding['isukaUpdate']['cover']['url']
+                article['generationMeta'] = dict(article.get('generationMeta') or {})
+                article['generationMeta'].pop('socialCard', None)
+                bundle['images'] = isuka_images
+                for fixed in [block, *isuka_preserved_sections(binding)]:
+                    protected.extend(part for part in re.split(r'(?:\r?\n[ \t]*){2,}', fixed) if part)
             validate_revision_bundle(job, bundle, require_presentation=False)
-            bundle['brief']['protected'] = list(dict.fromkeys(bundle['brief'].get('protected', []) + binding['verifiedAuthorFacts']))
+            bundle['brief']['protected'] = list(dict.fromkeys(bundle['brief'].get('protected', []) + protected))
         else:
             bundle['article'].update(id=job['id'], slug=job['theme']['slug'], status='draft',
                 publishedAt=None, scheduledPublishDate=None, autoGenerated=True)
@@ -1295,7 +1383,7 @@ class Runtime:
             bundle['catalogCorrectionContext'] = copy.deepcopy(correction)
             from catalog_corrections import validate_bundle
             validate_bundle(job, bundle)
-        if gathered.get('images'):
+        if gathered.get('images') and not isuka:
             bundle['images'] = gathered['images']
             if revision:
                 bundle['article'].setdefault('generationMeta', {})
@@ -1324,6 +1412,9 @@ class Runtime:
         }
         def polish_operation():
             candidate = self.models.polish(source['article']['content'], source['brief'])
+            if isuka:
+                from revisions import validate_isuka_body
+                validate_isuka_body(binding, candidate.get('content'))
             checked = inspect_polish(source['article']['content'], candidate['content'])
             if checked.get('passed') is not True:
                 raise ValueError('gemini_protected_content_changed')
@@ -1344,6 +1435,7 @@ class Runtime:
         self.ledger.assert_not_owner_held(job['id'])
         context = self._wise_context(context)
         revision = job.get('kind') == 'article_revision'
+        isuka = revision and 'isukaUpdate' in (job.get('revisionContext') or {})
         corrected = 'catalogCorrectionContext' in job
         binding = job.get('revisionContext') or {}
         public_source = ({k: copy.deepcopy(binding['baseArticle'].get(k))
@@ -1355,7 +1447,10 @@ class Runtime:
         scoring_contract = {'version': ARTICLE_SCORING_VERSION,
                             'applicability': article_applicability(bundle),
                             'wireSchema': article_review_schema(bundle)}
-        if self.config.get('socialCardsEnabled') is True and not nonproduct:
+        if isuka:
+            from revisions import validate_revision_bundle
+            validate_revision_bundle(job, bundle, require_presentation=False)
+        if self.config.get('socialCardsEnabled') is True and not nonproduct and not isuka:
             if self.social_cards is None:
                 from social_cards import SocialCards
                 self.social_cards = SocialCards(self.config, self.env, self.catalog)
@@ -1371,6 +1466,14 @@ class Runtime:
             raise ValueError('article_structure_or_affiliate_failed')
         evidence = gathered.get('checks', {})
         preview = self.renderer(bundle, job)
+        if isuka:
+            readback = preview.get('imageReadback', [])
+            if (not isinstance(readback, list)
+                    or not all(any(isinstance(item, dict) and item.get('verified') is True
+                                   and all(item.get(field) == proof[field]
+                                           for field in ('url', 'sha256', 'size'))
+                                   for item in readback) for proof in bundle['images'])):
+                raise ValueError('ISUKA rendered image readback differs from revision manifest')
         if revision:
             from inherited_advice import validate_presentation
             inherited = validate_presentation(preview.get('inheritedPresentationContext'), bundle['article']['slug'])
@@ -1509,10 +1612,10 @@ class Runtime:
             current = next((a for a in live if a['id'] == binding['baseArticle']['id']), None)
             if fingerprint(current) != binding['baseHash']:
                 raise ValueError('revision_live_baseline_changed')
-        live_products = {p['id']: p for p in catalog['products']}
         for binding in bindings:
-            if any(live_products.get(p['id']) != p for p in binding['baseProducts']):
-                raise ValueError('revision_live_product_baseline_changed')
+            self._require_revision_product_baseline(binding, catalog['products'])
+            if 'isukaUpdate' in binding:
+                self._require_isuka_origin_and_routes(binding)
         jobs = [self.ledger.request_revision(spec) for spec in specifications]
         return {'status': 'queued', 'jobs': [{'id': j['id'], 'targetId': j['revisionContext']['baseArticle']['id'],
                                              'stage': j['stage']} for j in sorted(jobs, key=lambda j:j['priority'])]}
@@ -2177,6 +2280,11 @@ class Runtime:
             if datetime.fromisoformat(active['expires_at']) > datetime.now(JST):
                 return {'status': 'already_delivered'}
             active = None
+        if kind == 'article' and 'isukaUpdate' in (job.get('revisionContext') or {}):
+            staged = self.publisher('stage-revision', job)
+            if (staged.get('status') != 'private_revision' or staged.get('revision') != job['revision']
+                    or staged.get('articleId') != job['bundle']['article']['id']):
+                raise ValueError('ISUKA private revision staging failed')
         req = active or self.ledger.create_request(id, kind)
         marker = self.root / 'deliveries' / (req['request_id'] + '.json')
         if marker.exists():
