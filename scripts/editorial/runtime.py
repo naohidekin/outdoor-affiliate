@@ -767,8 +767,14 @@ class Runtime:
                             'when present. Compare insulation ratings, packed volume, and fit. Keep comfort or '
                             'safety thresholds and product recommendations outside this nonproduct scope. '
                             'The winter sleeping-bag guide is a separate existing-article revision. '
-                            'Keep new proposals distinct from the existing cot-versus-mat and cold-weather guides, '
-                            'and route to an update or hold if overlap or evidence warrants it.')
+                            'Keep new proposals distinct from the existing cot-versus-mat and cold-weather guides. '
+                            'The regular pool needs three qualified new articles. Seek additional distinct new candidates '
+                            'with relevant own-site demand and adequate primary evidence within the same response. '
+                            'An existing update or hold does not fill a new-article slot. For each proposal, decide '
+                            'the route before writing the rationale: new means overlapArticleIds=[], existing_update '
+                            'means at least one exact supplied existing article ID, and hold means no confirmed target. '
+                            'If a reader decision is already covered, choose existing_update or hold. Do not clear '
+                            'a real overlap or duplicate another proposal to fill the pool.')
                         nominated = winter_pad_nomination(research_context['editorialSignals'], existing_index,
                                                           {row['id'] for row in research_context['categories']})
                         if nominated:
