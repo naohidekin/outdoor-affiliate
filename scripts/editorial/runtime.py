@@ -2128,6 +2128,8 @@ class Runtime:
         target = job if kind == 'article' else job.get('social', {})
         require_current_review(target.get('bundle') if kind == 'article' else target.get('proposal'),
                                target.get('review'), self.config.get('repo'))
+        if kind == 'social':
+            self._deliver_manual_threads(job)
         if kind == 'article' and (job.get('kind') == 'article_revision' or 'catalogCorrectionContext' in job):
             quality_result = None
             if self.config.get('independentReviewEnabled') is True:
@@ -3067,6 +3069,22 @@ class Runtime:
             print('threads_preview_storage_failed', file=sys.stderr)
         if social_feature_enabled(self.config, 'socialReviewEnabled'):
             self.deliver(job['id'], 'social')
+        else:
+            self._deliver_manual_threads(self.ledger.get_job(job['id']))
+
+    def _deliver_manual_threads(self, job):
+        if self.config.get('threadsManualSlackEnabled') is not True:
+            return
+        from threads_slack import deliver_manual
+        from social_publisher import SocialPublisher
+        reader = SocialPublisher(self.config, self.env, fetcher=self.catalog)
+        try:
+            return deliver_manual(self.root, job, self.slack,
+                                  self.config.get('articleSlackThreadParents', {}),
+                                  reader._image_bytes)
+        except (OSError, ValueError):
+            # Slack delivery has its own journal; it cannot authorize or block X.
+            print('threads_manual_slack_requires_reconciliation', file=sys.stderr)
 
     def _social_audit_success(self, job):
         """Read only an exact cached public-audit success or valid same-version closure."""

@@ -133,6 +133,51 @@ class EditorialLearningTests(unittest.TestCase):
             saved_hash = result.pop('draftSha256')
             self.assertEqual(fingerprint(result), saved_hash)
 
+    def test_threads_manual_slack_delivery_keeps_x_approval_untouched_and_sends_once(self):
+        from ledger import fingerprint
+        from threads_slack import deliver_manual
+        from unittest.mock import Mock
+
+        image = {'url': 'https://camp-gear-lab.com/image.png', 'sha256': SOURCE,
+                 'verified': True, 'size': 128}
+        proposal = {'platform': 'x', 'url': URL, 'text': '公開済み記事の本文', 'images': [image]}
+        review = {'passed': True, 'score': 8, 'fingerprint': fingerprint(proposal),
+                  'evidence': dict.fromkeys(('facts', 'images', 'affiliate', 'medical', 'render'), True),
+                  'polish': {'model': 'gemini-3.8-flash', 'validated': True}}
+        job = published_job()
+        job['bundle']['images'] = [image]
+        job['social'] = {'revision': review['fingerprint'], 'proposal': proposal,
+                         'review': review, 'approval': None}
+        slack = Mock()
+        slack.image_delivery_url.return_value = image['url']
+        dest = slack.article_thread.return_value
+        dest.scope = {'channel_id': 'CAMP', 'thread_ts': '1796455071.568439'}
+        dest.post.return_value = {'verified': True, 'message_ts': '1796455072.1'}
+        check_image = Mock()
+        with tempfile.TemporaryDirectory() as folder:
+            original = copy.deepcopy(job)
+            learning.store_threads_preview(folder, job, proposal, review)
+            result = deliver_manual(folder, job, slack, {}, check_image)
+            self.assertEqual(result, deliver_manual(folder, job, slack, {}, check_image))
+            self.assertEqual('verified', result['status'])
+            self.assertEqual(original, job)
+            self.assertEqual(result['channel_id'], 'CAMP')
+            check_image.assert_called_once_with(image)
+            dest.post.assert_called_once()
+            heading, blocks = dest.post.call_args.args
+            self.assertIn('Threads手動投稿用', heading)
+            self.assertEqual(proposal['text'] + '\n\n' + URL, blocks[1]['text']['text'])
+            self.assertEqual(image['url'], blocks[2]['image_url'])
+            self.assertNotIn('actions', [block['type'] for block in blocks])
+        with tempfile.TemporaryDirectory() as folder:
+            learning.store_threads_preview(folder, job, proposal, review)
+            dest.post.reset_mock()
+            dest.post.side_effect = ValueError('slack_readback_mismatch')
+            with self.assertRaisesRegex(ValueError, 'slack_readback_mismatch'):
+                deliver_manual(folder, job, slack, {}, check_image)
+            self.assertEqual('in_flight', deliver_manual(folder, job, slack, {}, check_image)['status'])
+            dest.post.assert_called_once()
+
     def test_measured_receipt_binds_publication_source_and_separates_hypothesis(self):
         receipt = build_receipt('weekly', '2026-11-02', evidence(), [published_job()], NOW)
         self.assertEqual('measured_observations', receipt['status'])

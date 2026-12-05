@@ -589,19 +589,35 @@ def weekly_report_section(options, decision):
     return measured + ('\n試す改善1つ　週次の企画判断待ち' if options else '\n試す改善1つ　保留')
 
 
-def store_threads_preview(root, job, proposal, review):
+def threads_preview(job, proposal, review):
     from ledger import fingerprint
-    from reporting import _atomic
     url = _article_url(job)
     if (not url or review.get('passed') is not True or review.get('fingerprint') != fingerprint(proposal)
             or proposal.get('platform') != 'x' or url != proposal.get('url')):
         return
+    text = proposal.get('text')
+    if not isinstance(text, str) or not text.strip() or re.search(r'https?://', text, re.I):
+        return
     article_revision = job['revision']
+    text = text + '\n\n' + url
+    if len(text) > 500:
+        return
     draft = {
         'platform': 'threads', 'status': 'draft_pending_platform_review',
         'articleRevision': article_revision, 'sourceSocialRevision': review['fingerprint'],
-        'text': proposal['text'] + '\n\n' + proposal['url'], 'articleUrl': proposal['url'],
+        'text': text, 'articleUrl': url,
         'images': proposal.get('images', []), 'approval': None, 'targetAccount': None,
     }
-    path = Path(root) / 'threads-previews' / article_revision / (review['fingerprint'] + '.json')
-    _atomic(path, {**draft, 'draftSha256': fingerprint(draft)})
+    return {**draft, 'draftSha256': fingerprint(draft)}
+
+
+def threads_preview_path(root, draft):
+    return (Path(root) / 'threads-previews' / draft['articleRevision']
+            / (draft['sourceSocialRevision'] + '.json'))
+
+
+def store_threads_preview(root, job, proposal, review):
+    from reporting import _atomic
+    draft = threads_preview(job, proposal, review)
+    if draft:
+        _atomic(threads_preview_path(root, draft), draft)
