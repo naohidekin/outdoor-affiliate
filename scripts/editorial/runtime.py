@@ -1671,8 +1671,12 @@ class Runtime:
             return {'id': job['id'], 'status': 'attention', 'reason': 'revision_production_requires_reconciliation'}
         atomic(marker, {'status': 'in_flight', 'at': stamp()})
         try:
-            delivery = (self._make_article(job, self._context(), recover_isuka_draft=True)
-                        if recovery else self._make_article(job, self._context()))
+            from isuka_semantic_recovery import needs_citation_review, recheck_citations
+            if recovery and needs_citation_review(job):
+                delivery = recheck_citations(self, job)
+            else:
+                delivery = (self._make_article(job, self._context(), recover_isuka_draft=True)
+                            if recovery else self._make_article(job, self._context()))
             atomic(marker, {'status': 'completed', 'at': stamp()})
             status = 'awaiting_astra_review' if isinstance(delivery, dict) and delivery.get('status') == 'awaiting_astra_review' else 'awaiting_approval'
             return {'id': job['id'], 'status': status}

@@ -28,7 +28,9 @@ def eligible(job):
 
 
 def recovery_path(root, job):
-    from isuka_semantic_recovery import eligible as semantic_eligible
+    from isuka_semantic_recovery import eligible as semantic_eligible, needs_citation_review
+    if needs_citation_review(job):
+        return root / 'isuka-citation-recovery' / (JOB_ID + '.json')
     if semantic_eligible(job):
         return root / 'isuka-semantic-recovery' / (JOB_ID + '.json')
     folder = {REASON: 'isuka-draft-recovery', TITLE_REASON: 'isuka-title-recovery',
@@ -99,9 +101,9 @@ def needs_nite_reference(job):
             or needs_reference_metadata_recovery(job) or semantic_eligible(job))
 
 
-def bind_nite_reference(bundle, gathered, request):
-    from catalog import _decode_html
-    from isuka_revision_source import HEADERS
+def bind_nite_reference(bundle, gathered, request, *, full=False):
+    from catalog import _Page, _decode_html
+    from isuka_revision_source import HEADERS, _compact
     content = bundle['article']['content']
     require(content.count('](' + NITE_URL + ')') == 1, 'ISUKA exact NITE body link missing')
     require(not any(ref.get('url') == NITE_URL for ref in bundle['references']),
@@ -110,15 +112,22 @@ def bind_nite_reference(bundle, gathered, request):
     content_type = result['headers'].get('content-type', '')
     require(result['url'] == NITE_URL and content_type.startswith('text/html'),
             'ISUKA NITE primary source unavailable')
-    page = _decode_html(result['body'], content_type)
-    text = '就寝中はスイッチを切って眠りましょう。'
-    require(text in page and '電気マット、電気毛布、電気あんかの事故' in page,
+    page = _compact(_Page(_decode_html(result['body'], content_type)).text)
+    excerpts = ['就寝中はスイッチを切って眠りましょう。']
+    if full:
+        excerpts.extend([
+            '電気毛布は就寝前にあたためたあと、就寝時には適度な低い目盛りに下げるなどして調節しましょう。',
+            '本体を折り曲げた状態またはしわの寄った状態で使用すると、ヒーター線を傷つけ故障する原因となります。',
+            '電源コードを無理に曲げたり、引っ張ったりしない。',
+        ])
+    require(all(_compact(excerpt) in page for excerpt in excerpts)
+            and '電気マット、電気毛布、電気あんかの事故' in page,
             'ISUKA NITE guidance changed')
     reference = {
         'kind': 'government-safety-guidance',
         'url': NITE_URL,
         'title': '製品評価技術基盤機構（NITE） 電気マット、電気毛布、電気あんかの事故',
-        'text': text,
+        'text': '\n'.join(excerpts),
         'checkedAt': timestamp().isoformat(),
     }
     for record in (bundle, gathered):

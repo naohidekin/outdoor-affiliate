@@ -3,11 +3,19 @@ import copy
 
 from catalog import _Page, _decode_html
 from isuka_revision_source import AMAZON, HEADERS
+from purchase_evidence import require_prewrite_purchase_evidence
+from revisions import validate_context
 from ledger import fingerprint, require, timestamp
 
 JOB = 'revision-efb5123b7c8ae92f39f1f72e'
 REVISION = '08089706154e134a357a1a6eb90c51204a9c6a17c5ec61724ffa1ab716843060'
 REVIEW_HASH = 'a2de5a27e180c449d949ebaaeb233993f4109f2320f34d9f8c020651b1cf8e66'
+
+CITATION_REVISION = 'a3df3ce0efd6df3395f13a3008319714cc885671dbea63b98cc63bacb00e1407'
+CITATION_REVIEW_KEY = 'stage_journal:v1:b7bd0a9fa704ce81bd5b6ed36ac3691de5d4c2ebce72532fb81f0ef90bed9c90'
+CITATION_REVIEW_HASH = '90e6381b38e5e8f73180563cd3dc610427c59eab79411ebb2c9f9fbcb0145c89'
+CORRECTED_POLISH_KEY = 'stage_journal:v1:f14d5a43f1dc36159070222b9ff70ca2d368e6e2d6f4f3fec0198afc60b9a0aa'
+CORRECTED_POLISH_HASH = 'a95b81955b09a1edac6b651959bed2a2c389bb650f36ba346445b0b3056813f6'
 
 CONCLUSION = (
     '予定地・時期の夜間気温とメーカーが示す温度条件を比べ、適合性を確かめてから、'
@@ -60,7 +68,7 @@ PARAGRAPHS = (
 
 def eligible(job):
     return (job.get('id') == JOB and job.get('stage') == 'review'
-            and job.get('revision') == REVISION and job.get('bundle') is not None
+            and job.get('revision') in (REVISION, CITATION_REVISION) and job.get('bundle') is not None
             and not any(job.get(k) for k in ('approval', 'publication', 'astraReview')))
 
 
@@ -131,3 +139,58 @@ def bind_amazon_reference(bundle, gathered, request):
     }
     for record in (bundle, gathered):
         record['references'].append(copy.deepcopy(reference))
+
+
+def needs_citation_review(job):
+    return eligible(job) and job['revision'] == CITATION_REVISION
+
+
+def _read_exact(runtime, key, stage, expected_hash):
+    with runtime.ledger._tx() as db:
+        record = runtime.stage_journal._load(db, key)
+        require(record and record.get('jobId') == JOB and record.get('stage') == stage
+                and record.get('attempts') == 1 and record.get('responseReceiptCount') == 1,
+                'ISUKA saved review receipt changed')
+        output = runtime.stage_journal._existing(record, key)
+    require(fingerprint(output) == expected_hash, 'ISUKA saved review bytes changed')
+    return output
+
+
+def recheck_citations(runtime, job):
+    from isuka_draft_recovery import bind_nite_reference, NITE_URL
+    from revisions import validate_revision_bundle
+
+    require(needs_citation_review(job) and fingerprint(job['bundle']) == CITATION_REVISION,
+            'ISUKA citation-only revision changed')
+    review = _read_exact(runtime, CITATION_REVIEW_KEY, 'independent_review', CITATION_REVIEW_HASH)
+    require(review.get('passed') is False and len(review['issues']) == 1
+            and review['issues'][0]['code'] == 'insufficient_evidence',
+            'ISUKA citation-only review failure changed')
+    checked = _read_exact(runtime, CORRECTED_POLISH_KEY, 'polish', CORRECTED_POLISH_HASH)
+    polished = checked['polished']
+    bundle = copy.deepcopy(job['bundle'])
+    require(polished['content'] == bundle['article']['content'], 'ISUKA polished text changed')
+    bundle.pop('inheritedPresentationContext', None)
+    binding = validate_context(job['revisionContext'])
+    context = runtime._wise_context(runtime._context())
+    base = binding['baseArticle']
+    live = next((row for row in context.get('revisionArticles', []) if row['id'] == base['id']), None)
+    require(live and fingerprint(live) == binding['baseHash'], 'ISUKA live baseline changed')
+    runtime._require_revision_product_baseline(binding, context['products'])
+    runtime._require_isuka_origin_and_routes(binding)
+    gathered = runtime.catalog.gather_revision(job['theme'], context, binding)
+    require(gathered['products'] == bundle['products'], 'ISUKA fresh product evidence changed')
+    proofs = runtime._isuka_images(binding, gathered)
+    require(proofs == bundle['images'], 'ISUKA fresh image evidence changed')
+    require_prewrite_purchase_evidence(gathered, runtime.clock())
+    old = [ref for ref in bundle['references'] if ref['url'] not in (NITE_URL, AMAZON)]
+    normalize = runtime._source_dependencies
+    require(normalize({'references': old})['references']
+            == normalize(gathered)['references'], 'ISUKA catalog evidence changed')
+    bundle['references'] = copy.deepcopy(gathered['references'])
+    bind_nite_reference(bundle, gathered, runtime.catalog.request, full=True)
+    bind_amazon_reference(bundle, gathered, runtime.catalog.request)
+    validate_revision_bundle(job, bundle, require_presentation=False)
+    source = copy.deepcopy(bundle)
+    return runtime._finish_article_review(job, context, gathered, bundle, source,
+                                          checked['preservation'], polished, normalize(gathered))
