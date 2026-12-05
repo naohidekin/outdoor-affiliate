@@ -1424,8 +1424,14 @@ class Runtime:
             if checked.get('passed') is not True:
                 raise ValueError('gemini_protected_content_changed')
             return {'polished': candidate, 'preservation': checked}
-        polished_stage = self._run_model_stage(job, 'polish', polish_inputs, polish_operation,
-                                               self._model_routes()['polish']['requested'])
+        if recover_isuka_draft:
+            from isuka_draft_recovery import cached_polish, correct_title, needs_title_correction
+        if recover_isuka_draft and needs_title_correction(job):
+            polished_stage = cached_polish(self, job, polish_inputs)
+            correct_title(bundle['article'])
+        else:
+            polished_stage = self._run_model_stage(job, 'polish', polish_inputs, polish_operation,
+                                                   self._model_routes()['polish']['requested'])
         polished, preservation = polished_stage['polished'], polished_stage['preservation']
         if any(text not in polished.get('content','') for text in variant_disclosures):
             raise ValueError('apparel_variant_disclosure_changed')
@@ -1627,17 +1633,15 @@ class Runtime:
 
     def _produce_requested_revision(self):
         self._require_running()
-        from isuka_draft_recovery import eligible
+        from isuka_draft_recovery import eligible, recovery_path
         jobs = self.ledger.list_jobs()
         pending = [j for j in jobs if j.get('kind') == 'article_revision' and j['stage'] == 'candidate']
-        recovery_markers = self.root / 'isuka-draft-recovery'
-        recovery = next((j for j in jobs if eligible(j)
-                         and not (recovery_markers / (j['id'] + '.json')).exists()), None)
+        recovery = next((j for j in jobs if eligible(j) and not recovery_path(self.root, j).exists()), None)
         if not self.config.get('generationEnabled') or not (pending or recovery):
             return None
         job = recovery or min(pending, key=lambda j: j['priority'])
-        markers = recovery_markers if recovery else self.root / 'revision-production-attempts'
-        marker = markers / (job['id'] + '.json')
+        marker = (recovery_path(self.root, job) if recovery
+                  else self.root / 'revision-production-attempts' / (job['id'] + '.json'))
         if marker.exists():
             self.ledger.set_stage(job['id'], 'error', {'reason': 'revision_production_requires_reconciliation', 'at': stamp()})
             return {'id': job['id'], 'status': 'attention', 'reason': 'revision_production_requires_reconciliation'}

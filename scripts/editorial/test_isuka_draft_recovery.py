@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from isuka_draft_recovery import correct, eligible, JOB_ID, REASON
+from isuka_draft_recovery import correct, correct_title, eligible, JOB_ID, NEW_TITLE, OLD_TITLE, REASON
 from ledger import fingerprint
 
 
@@ -29,3 +29,11 @@ class IsukaDraftRecoveryTest(unittest.TestCase):
         for edit in ({'id': 'other'}, {'approval': {}}, {'bundle': {}},
                      {'stage': 'candidate'}, {'error': {'reason': 'other'}}):
             self.assertFalse(eligible({**old, **edit}))
+
+    def test_title_correction_preserves_the_rest_of_the_article(self):
+        article = {'title': OLD_TITLE, 'content': '承認に出す本文', 'productIds': ['sb-isuka-151614']}
+        expected = {**article, 'title': NEW_TITLE}
+        correct_title(article)
+        self.assertEqual(article, expected)
+        with self.assertRaisesRegex(ValueError, 'old title changed'):
+            correct_title(article)

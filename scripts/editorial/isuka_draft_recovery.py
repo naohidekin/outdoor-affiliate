@@ -8,36 +8,68 @@ JOB_ID = 'revision-efb5123b7c8ae92f39f1f72e'
 STAGE_KEY = 'stage_journal:v1:e85de40ef5ee1319552855fd409d081f4b2cbbc09b7eed5fe5e3f17d52f6896e'
 OUTPUT_HASH = '06788327149e200723c25abb646136f49777350c968187d6f7115b3b58042cd2'
 REASON = 'ISUKA unresolved fill-power claim'
+TITLE_REASON = 'article_structure_or_affiliate_failed'
+POLISH_KEY = 'stage_journal:v1:fa1f02edd7baa133651d77972d1a6911372916d4fde6a0f21ad03a793ab356c8'
+POLISH_HASH = 'e66e64214b9b8df7b54ec9072842f054868c3d5660ff535a42c185001217f989'
+OLD_TITLE = '冬キャンプの寝袋おすすめ3選｜NANGA・モンベルの温度表示と選び方'
+NEW_TITLE = '冬キャンプの寝袋の選び方｜イスカ エアドライト670と車・徒歩での違い'
 
 
 def eligible(job):
     return (job.get('id') == JOB_ID and job.get('kind') == 'article_revision'
             and 'isukaUpdate' in job['revisionContext'] and job['stage'] == 'error'
-            and (job.get('error') or {}).get('reason') == REASON
+            and (job.get('error') or {}).get('reason') in (REASON, TITLE_REASON)
             and all(job.get(key) is None for key in ('bundle', 'approval', 'publication')))
 
 
-def require_cache(runtime, job, computed_key):
-    require(eligible(job) and computed_key == STAGE_KEY, 'ISUKA saved draft inputs changed')
-    marker = runtime.root / 'revision-production-attempts' / (JOB_ID + '.json')
+def recovery_path(root, job):
+    folder = ('isuka-title-recovery' if job['error']['reason'] == TITLE_REASON
+              else 'isuka-draft-recovery')
+    return root / folder / (JOB_ID + '.json')
+
+
+def _require_prior_failure(runtime, folder, reason):
+    marker = runtime.root / folder / (JOB_ID + '.json')
     status = json.loads(marker.read_text())
-    require(status.get('status') == 'blocked' and status.get('reason') == REASON,
+    require(status.get('status') == 'blocked' and status.get('reason') == reason,
             'ISUKA original failure receipt changed')
-    records = runtime.stage_journal.status(job_id=JOB_ID)['records']
-    require(len(records) == 1 and records[0]['stageKey'] == STAGE_KEY
+
+
+def _read_paid(runtime, job, stage, inputs, key, expected_hash):
+    journal = runtime.stage_journal
+    require(eligible(job) and journal.key(job['id'], stage, inputs) == key,
+            'ISUKA saved model inputs changed')
+    records = journal.status(job_id=JOB_ID, stage=stage)['records']
+    require(len(records) == 1 and records[0]['stageKey'] == key
             and records[0]['status'] == 'succeeded'
             and records[0]['attempts'] == 1 and records[0]['responseReceiptCount'] == 1,
-            'ISUKA saved draft receipt changed')
+            'ISUKA saved model receipt changed')
+
+    def forbid_new_call():
+        raise ValueError('ISUKA saved model output missing at readback')
+
+    saved = journal.run(job['id'], stage, inputs, forbid_new_call)
+    require(fingerprint(saved) == expected_hash, 'ISUKA saved model output changed')
+    return saved
 
 
 def cached_draft(runtime, job, inputs):
-    journal = runtime.stage_journal
-    require_cache(runtime, job, journal.key(job['id'], 'draft', inputs))
+    _require_prior_failure(runtime, 'revision-production-attempts', REASON)
+    return _read_paid(runtime, job, 'draft', inputs, STAGE_KEY, OUTPUT_HASH)
 
-    def forbid_new_call():
-        raise ValueError('ISUKA saved draft missing at readback')
 
-    return journal.run(job['id'], 'draft', inputs, forbid_new_call)
+def cached_polish(runtime, job, inputs):
+    _require_prior_failure(runtime, 'isuka-draft-recovery', TITLE_REASON)
+    return _read_paid(runtime, job, 'polish', inputs, POLISH_KEY, POLISH_HASH)
+
+
+def needs_title_correction(job):
+    return (job.get('error') or {}).get('reason') == TITLE_REASON
+
+
+def correct_title(article):
+    require(article.get('title') == OLD_TITLE, 'ISUKA old title changed')
+    article['title'] = NEW_TITLE
 
 
 def correct(saved):
