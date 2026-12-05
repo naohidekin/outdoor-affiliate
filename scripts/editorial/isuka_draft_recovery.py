@@ -9,6 +9,8 @@ STAGE_KEY = 'stage_journal:v1:e85de40ef5ee1319552855fd409d081f4b2cbbc09b7eed5fe5
 OUTPUT_HASH = '06788327149e200723c25abb646136f49777350c968187d6f7115b3b58042cd2'
 REASON = 'ISUKA unresolved fill-power claim'
 TITLE_REASON = 'article_structure_or_affiliate_failed'
+REFERENCE_REASON = 'render_preview_failed'
+NITE_URL = 'https://www.nite.go.jp/jiko/chuikanki/mailmagazin/2025fy/vol493_260127.html'
 POLISH_KEY = 'stage_journal:v1:fa1f02edd7baa133651d77972d1a6911372916d4fde6a0f21ad03a793ab356c8'
 POLISH_HASH = 'e66e64214b9b8df7b54ec9072842f054868c3d5660ff535a42c185001217f989'
 OLD_TITLE = '冬キャンプの寝袋おすすめ3選｜NANGA・モンベルの温度表示と選び方'
@@ -18,13 +20,13 @@ NEW_TITLE = '冬キャンプの寝袋の選び方｜イスカ エアドライト
 def eligible(job):
     return (job.get('id') == JOB_ID and job.get('kind') == 'article_revision'
             and 'isukaUpdate' in job['revisionContext'] and job['stage'] == 'error'
-            and (job.get('error') or {}).get('reason') in (REASON, TITLE_REASON)
+            and (job.get('error') or {}).get('reason') in (REASON, TITLE_REASON, REFERENCE_REASON)
             and all(job.get(key) is None for key in ('bundle', 'approval', 'publication')))
 
 
 def recovery_path(root, job):
-    folder = ('isuka-title-recovery' if job['error']['reason'] == TITLE_REASON
-              else 'isuka-draft-recovery')
+    folder = {REASON: 'isuka-draft-recovery', TITLE_REASON: 'isuka-title-recovery',
+              REFERENCE_REASON: 'isuka-reference-recovery'}[job['error']['reason']]
     return root / folder / (JOB_ID + '.json')
 
 
@@ -60,16 +62,43 @@ def cached_draft(runtime, job, inputs):
 
 def cached_polish(runtime, job, inputs):
     _require_prior_failure(runtime, 'isuka-draft-recovery', TITLE_REASON)
+    if job['error']['reason'] == REFERENCE_REASON:
+        _require_prior_failure(runtime, 'isuka-title-recovery', REFERENCE_REASON)
     return _read_paid(runtime, job, 'polish', inputs, POLISH_KEY, POLISH_HASH)
 
 
 def needs_title_correction(job):
-    return (job.get('error') or {}).get('reason') == TITLE_REASON
+    return (job.get('error') or {}).get('reason') in (TITLE_REASON, REFERENCE_REASON)
 
 
 def correct_title(article):
     require(article.get('title') == OLD_TITLE, 'ISUKA old title changed')
     article['title'] = NEW_TITLE
+
+
+def bind_nite_reference(bundle, gathered, request):
+    from catalog import _decode_html
+    from isuka_revision_source import HEADERS
+    content = bundle['article']['content']
+    require(content.count('](' + NITE_URL + ')') == 1, 'ISUKA exact NITE body link missing')
+    require(not any(ref.get('url') == NITE_URL for ref in bundle['references']),
+            'ISUKA NITE reference already bound')
+    result = request(NITE_URL, HEADERS)
+    content_type = result['headers'].get('content-type', '')
+    require(result['url'] == NITE_URL and content_type.startswith('text/html'),
+            'ISUKA NITE primary source unavailable')
+    page = _decode_html(result['body'], content_type)
+    text = '就寝中はスイッチを切って眠りましょう。'
+    require(text in page and '電気マット、電気毛布、電気あんかの事故' in page,
+            'ISUKA NITE guidance changed')
+    reference = {
+        'kind': 'government-safety-guidance',
+        'url': NITE_URL,
+        'title': '製品評価技術基盤機構（NITE） 電気マット、電気毛布、電気あんかの事故',
+        'text': text,
+    }
+    for record in (bundle, gathered):
+        record['references'].append(copy.deepcopy(reference))
 
 
 def correct(saved):

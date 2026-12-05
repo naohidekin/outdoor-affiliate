@@ -1,7 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from isuka_draft_recovery import correct, correct_title, eligible, JOB_ID, NEW_TITLE, OLD_TITLE, REASON
+from isuka_draft_recovery import (bind_nite_reference, correct, correct_title, eligible,
+                                  JOB_ID, NEW_TITLE, NITE_URL, OLD_TITLE, REASON)
 from ledger import fingerprint
 
 
@@ -37,3 +38,19 @@ class IsukaDraftRecoveryTest(unittest.TestCase):
         self.assertEqual(article, expected)
         with self.assertRaisesRegex(ValueError, 'old title changed'):
             correct_title(article)
+
+    def test_reference_is_exact_and_attached_to_render_and_source(self):
+        bundle = {'article': {'content': f'[NITE]({NITE_URL})'}, 'references': []}
+        gathered = {'references': []}
+
+        def source(url, headers):
+            self.assertEqual(url, NITE_URL)
+            return {'url': url, 'headers': {'content-type': 'text/html; charset=utf-8'},
+                    'body': ('電気マット、電気毛布、電気あんかの事故。'
+                             '就寝中はスイッチを切って眠りましょう。').encode()}
+
+        bind_nite_reference(bundle, gathered, source)
+        self.assertEqual(bundle['references'], gathered['references'])
+        self.assertEqual(bundle['references'][0]['url'], NITE_URL)
+        with self.assertRaisesRegex(ValueError, 'already bound'):
+            bind_nite_reference(bundle, gathered, source)
