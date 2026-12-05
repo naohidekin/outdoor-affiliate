@@ -749,7 +749,8 @@ class Runtime:
                                 current = read_fresh_daily_metrics(self.config, now)['current']
                             except ValueError:
                                 current = {}
-                            targets = {AMENITY_LAYOUT_RELATED_URL, WINTER_PAD_RELATED_URL}
+                            targets = {AMENITY_LAYOUT_RELATED_URL, WINTER_PAD_RELATED_URL,
+                                       'https://camp-gear-lab.com/articles/led-tent-light-ranking'}
                             period_fields = ('status', 'siteUrl', 'country', 'searchType', 'dateBasis',
                                              'startDate', 'endDate', 'settledThrough')
                             related = {key: current[key] for key in period_fields if key in current}
@@ -780,8 +781,10 @@ class Runtime:
                             'Use exact current SD-020 and SD-030, not old L, and compare sleeping gear, bags, '
                             'and door clearance. The old L GSC row is a related-page proxy. '
                             'Investigate family LED lighting that can be shared among people as an alternative '
-                            'to the low-signal Sugoissu chair. Do not apply Coleman plus specifications to '
-                            'the older lantern or propose unlisted product IDs.')
+                            'to the low-signal Sugoissu chair. The related tent-light page measures the lighting '
+                            'topic, not demand for an individual model. Only use exact 2218350 or 2218364 if '
+                            'a supplied verified product matches; do not apply plus specifications to the older '
+                            'Coleman lantern or make up product IDs.')
                         category_ids = {row['id'] for row in research_context['categories']}
                         catalog_ids = {row['id'] for row in context['products'] if row.get('id')
                                        and all(row.get(field) for field in ('imageUrl', 'affiliateUrl', 'amazonUrl'))}
