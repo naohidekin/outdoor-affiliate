@@ -1425,8 +1425,8 @@ class Runtime:
                 raise ValueError('gemini_protected_content_changed')
             return {'polished': candidate, 'preservation': checked}
         if recover_isuka_draft:
-            from isuka_draft_recovery import (REFERENCE_REASON, bind_nite_reference, cached_polish,
-                                               correct_title, needs_title_correction)
+            from isuka_draft_recovery import (bind_nite_reference, cached_polish, correct_title,
+                                               needs_nite_reference, needs_title_correction)
         if recover_isuka_draft and needs_title_correction(job):
             polished_stage = cached_polish(self, job, polish_inputs)
             correct_title(bundle['article'])
@@ -1438,7 +1438,7 @@ class Runtime:
             raise ValueError('apparel_variant_disclosure_changed')
         atomic(artifacts / 'candidate.json', {'kind': 'candidate', 'candidate': polished})
         bundle['article']['content'] = polished['content']
-        if recover_isuka_draft and job['error']['reason'] == REFERENCE_REASON:
+        if recover_isuka_draft and needs_nite_reference(job):
             bind_nite_reference(bundle, gathered, self.catalog.request)
             source_dependencies = self._source_dependencies(gathered)
         return self._finish_article_review(job, context, gathered, bundle, source,

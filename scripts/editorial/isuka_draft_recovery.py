@@ -2,7 +2,7 @@
 import copy
 import json
 
-from ledger import fingerprint, require
+from ledger import fingerprint, require, timestamp
 
 JOB_ID = 'revision-efb5123b7c8ae92f39f1f72e'
 STAGE_KEY = 'stage_journal:v1:e85de40ef5ee1319552855fd409d081f4b2cbbc09b7eed5fe5e3f17d52f6896e'
@@ -27,7 +27,15 @@ def eligible(job):
 def recovery_path(root, job):
     folder = {REASON: 'isuka-draft-recovery', TITLE_REASON: 'isuka-title-recovery',
               REFERENCE_REASON: 'isuka-reference-recovery'}[job['error']['reason']]
+    if needs_reference_metadata_recovery(job):
+        folder = 'isuka-reference-metadata-recovery'
     return root / folder / (JOB_ID + '.json')
+
+
+def needs_reference_metadata_recovery(job):
+    error = job.get('error') or {}
+    return (error.get('reason') == TITLE_REASON
+            and error.get('at') == '2026-12-06T00:13:25.297322+09:00')
 
 
 def _require_prior_failure(runtime, folder, reason):
@@ -62,8 +70,10 @@ def cached_draft(runtime, job, inputs):
 
 def cached_polish(runtime, job, inputs):
     _require_prior_failure(runtime, 'isuka-draft-recovery', TITLE_REASON)
-    if job['error']['reason'] == REFERENCE_REASON:
+    if job['error']['reason'] == REFERENCE_REASON or needs_reference_metadata_recovery(job):
         _require_prior_failure(runtime, 'isuka-title-recovery', REFERENCE_REASON)
+    if needs_reference_metadata_recovery(job):
+        _require_prior_failure(runtime, 'isuka-reference-recovery', TITLE_REASON)
     return _read_paid(runtime, job, 'polish', inputs, POLISH_KEY, POLISH_HASH)
 
 
@@ -74,6 +84,10 @@ def needs_title_correction(job):
 def correct_title(article):
     require(article.get('title') == OLD_TITLE, 'ISUKA old title changed')
     article['title'] = NEW_TITLE
+
+
+def needs_nite_reference(job):
+    return (job['error']['reason'] == REFERENCE_REASON or needs_reference_metadata_recovery(job))
 
 
 def bind_nite_reference(bundle, gathered, request):
@@ -96,6 +110,7 @@ def bind_nite_reference(bundle, gathered, request):
         'url': NITE_URL,
         'title': '製品評価技術基盤機構（NITE） 電気マット、電気毛布、電気あんかの事故',
         'text': text,
+        'checkedAt': timestamp().isoformat(),
     }
     for record in (bundle, gathered):
         record['references'].append(copy.deepcopy(reference))
