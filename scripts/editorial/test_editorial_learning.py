@@ -74,6 +74,48 @@ class SlackFake:
 
 
 class EditorialLearningTests(unittest.TestCase):
+    def test_weekly_trial_only_uses_verified_period_evidence_and_respects_hold(self):
+        with tempfile.TemporaryDirectory() as folder:
+            receipt = build_receipt('weekly', '2026-11-02', evidence(), [published_job()], NOW)
+            store_receipt(folder, receipt)
+            self.assertEqual([], load_editorial_learnings(folder, weekly_period='2026-10-26'))
+            rows = load_editorial_learnings(folder, weekly_period='2026-11-02')
+            options = learning.weekly_options(rows)
+            self.assertEqual(4.0, options['1']['value'])
+            self.assertEqual(REVISION, options['1']['revision'])
+            self.assertEqual(['hold', '1/decision_first', '1/comparison_first', '1/checklist_first'],
+                             learning.weekly_choices(options))
+            with self.assertRaisesRegex(ValueError, 'weekly_decision_invalid'):
+                learning.weekly_decision(options, '2/decision_first', '2026-11-06')
+            nov_6 = datetime(2026, 11, 6, 12, tzinfo=JST)
+            learning.store_weekly_decision(folder, '2026-11-06', options, '1/comparison_first')
+            decision = learning.read_weekly_decision(folder, nov_6)
+            self.assertEqual(options['1'], decision['evidence'])
+            self.assertIn('GSC 検索クリック 4件', learning.weekly_report_section(options, decision))
+            learning.store_weekly_decision(folder, '2026-11-13', options, 'hold')
+            nov_13 = datetime(2026, 11, 13, 12, tzinfo=JST)
+            self.assertIsNone(learning.read_weekly_decision(folder, nov_13))
+
+    def test_threads_preview_separates_approval_and_preserves_reviewed_media(self):
+        from ledger import fingerprint
+        proposal = {'platform': 'x', 'url': URL, 'text': '公開済み記事の本文',
+                    'images': [{'url': 'https://camp-gear-lab.com/image.png', 'sha256': SOURCE}]}
+        review = {'passed': True, 'fingerprint': fingerprint(proposal)}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'threads-previews' / REVISION / (review['fingerprint'] + '.json')
+            learning.store_threads_preview(folder, published_job(), proposal,
+                                           {**review, 'fingerprint': SOURCE})
+            self.assertFalse(path.exists())
+            learning.store_threads_preview(folder, published_job(), proposal, review)
+            result = json.loads(path.read_text())
+            self.assertEqual('threads', result['platform'])
+            self.assertEqual(proposal['text'] + '\n\n' + URL, result['text'])
+            self.assertEqual(proposal['images'], result['images'])
+            self.assertIsNone(result['approval'])
+            self.assertIsNone(result['targetAccount'])
+            saved_hash = result.pop('draftSha256')
+            self.assertEqual(fingerprint(result), saved_hash)
+
     def test_measured_receipt_binds_publication_source_and_separates_hypothesis(self):
         receipt = build_receipt('weekly', '2026-11-02', evidence(), [published_job()], NOW)
         self.assertEqual('measured_observations', receipt['status'])

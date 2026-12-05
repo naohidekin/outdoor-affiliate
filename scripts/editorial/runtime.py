@@ -3,7 +3,7 @@ import argparse
 import atexit
 import copy
 from contextlib import ExitStack
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
@@ -689,6 +689,7 @@ class Runtime:
             research_attempt = self.root / 'production-attempts' / (week + '.json')
             research_repair = None
             research_repair_kind = None
+            options = {}
             if research_attempt.exists():
                 try:
                     prior_attempt = json.loads(research_attempt.read_text())
@@ -730,6 +731,13 @@ class Runtime:
                         output_path=self.root / 'public-sources' / (week + '.json'), now=now)
                     research_context = self._research_context(
                         context, feed=feed, existing_summaries=compact_article_summaries(existing_index))
+                    from editorial_learning import load_editorial_learnings, weekly_options, store_weekly_decision
+                    friday = date.fromisoformat(week)
+                    monday = friday - timedelta(days=friday.weekday())
+                    options = weekly_options(load_editorial_learnings(
+                        self.root, weekly_period=monday.isoformat()))
+                    if options and not research_repair:
+                        research_context['weeklyOptions'] = options
                     nominated = None
                     if week == '2026-12-11':
                         from topic_selection import WINTER_PAD_SLUG, WINTER_PAD_RELATED_URL, winter_pad_nomination
@@ -783,6 +791,8 @@ class Runtime:
                         if research_repair_kind == 'response'
                         else (lambda: self.models.research_mixed(research_context)))
                     proposals = research_result['proposals']
+                    if 'weeklyOptions' in research_context:
+                        store_weekly_decision(self.root, week, options, research_result['weeklyChoice'])
                     if nominated:
                         proposals = [nominated, *[p for p in proposals if p['slug'] != WINTER_PAD_SLUG][:8]]
                     research_metadata = {key: copy.deepcopy(research_result[key]) for key in
@@ -879,7 +889,8 @@ class Runtime:
                         'rawProposalCount': error.count, 'contractRejections': error.rejections,
                         'researchContextSha256': fingerprint(research_context)}
                     atomic(research_attempt, rejected_marker)
-                    if self.config.get('researchResponseRecoveryEnabled') is True:
+                    if (self.config.get('researchResponseRecoveryEnabled') is True
+                            and not options):
                         from research_response_recovery import arm_runtime
                         arm_runtime(self, week, rejected_marker, now=now)
                         return {'status': 'blocked', 'reason': 'research_contract_repair_ready',
@@ -1180,6 +1191,10 @@ class Runtime:
         else:
             gathered = self.catalog.gather(job['theme'], context)
         gathered['editorialLearnings'] = copy.deepcopy(context.get('editorialLearnings', []))
+        from editorial_learning import read_weekly_decision
+        decision = read_weekly_decision(self.root, self.clock())
+        if decision:
+            gathered['weeklyEditorialTrial'] = decision
         variant_disclosures = self._apparel_variant_disclosures(gathered)
         if variant_disclosures:
             gathered['apparelApprovalDisclosure'] = {
@@ -2955,6 +2970,10 @@ class Runtime:
         bundle['socialRules'] = {k: account[k] for k in ('tone', 'ngWords', 'linkRules', 'formatting', 'personaGuards') if k in account}
         policy = load_policy(self.config['repo'])
         bundle['socialRules']['wisePolicy'] = policy
+        from editorial_learning import read_weekly_decision
+        trial = read_weekly_decision(self.root, self.clock())
+        if trial:
+            bundle['socialRules']['weeklyEditorialTrial'] = trial
         bundle['brief']['style'] += '\n' + policy['text']
         bundle['socialRules']['approval'] = ('Separate exact-version human approval binds delivery mode and target account. '
             'Only the explicitly bound delivery mode may run after approval. Examples are not factual evidence.')
@@ -3039,6 +3058,13 @@ class Runtime:
         review = dict(final, fingerprint=fingerprint(proposal), evidence=flags,
                       polish={'model': polished['model'], 'validated': True})
         self.ledger.record_social(job['id'], proposal, review)
+        # Threads and X remain separate approval targets. This is private
+        # preparation from the exact reviewed text and image set only.
+        from editorial_learning import store_threads_preview
+        try:
+            store_threads_preview(self.root, job, proposal, review)
+        except OSError:
+            print('threads_preview_storage_failed', file=sys.stderr)
         if social_feature_enabled(self.config, 'socialReviewEnabled'):
             self.deliver(job['id'], 'social')
 

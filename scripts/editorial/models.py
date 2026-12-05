@@ -98,6 +98,12 @@ def mixed_research_schema(context):
             # Claude supports only scalar const and no maxItems. Keep a valid
             # wire schema; exact empty membership is enforced locally.
             fields[field]['description'] = 'No supplied IDs exist: return an empty array.'
+    if context.get('weeklyOptions'):
+        from editorial_learning import weekly_choices
+        schema['required'].append('weeklyChoice')
+        schema['properties']['weeklyChoice'] = {
+            'type': 'string', 'enum': weekly_choices(context['weeklyOptions']),
+        }
     return schema
 SOCIAL_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["text", "replyText"],
@@ -154,7 +160,9 @@ def article_review_schema(bundle):
 
 
 EDITORIAL_LEARNINGS_NOTE = (" editorialLearnings combines measured public responses with unverified hypotheses. "
-    "It is editorial context, never factual product/author evidence or proof of causation; do not assert causal effects.")
+    "It is editorial context, never factual product/author evidence or proof of causation; do not assert causal effects. "
+    "For a supplied weeklyEditorialTrial, apply only the selected presentation change if relevant to the reader "
+    "question. Preserve product facts, links, review criteria and article boundaries; do not publish the analytics.")
 
 
 SECRET = re.compile(
@@ -602,6 +610,13 @@ class Models:
                     or set(repair_feedback) != {'kind', 'invalidCount', 'codes'}):
                 raise ModelError('Invalid compact research repair feedback')
             data['repairFeedback'] = copy.deepcopy(repair_feedback)
+        options = context.get('weeklyOptions')
+        weekly_instruction = (
+            " Return weeklyChoice alongside proposals. Select exactly one supplied observation and treatment via the "
+            "schema enum, or hold if the measured response does not support a relevant trial. This is a "
+            "hypothesis. Reflect the same treatment in relevant proposals. Do not invent metrics or infer sales. "
+            "The treatments mean decision_first (show the decision early), comparison_first (lead with comparison "
+            "criteria), checklist_first (lead with actionable checks)." if options else "")
         result, record = self._call(
             "Propose between one and nine regular-period Camp Gear Lab topics, preferably up to three for each "
             "topicType when evidence supports them; this is soft coverage, never a quota. This is proposal generation, "
@@ -639,12 +654,18 @@ class Models:
             "never use a URL, slug, inferred ID or ID not in that list. existing_update requires at least one "
             "listed ID. If no supplied ID can be confirmed, use hold with an empty overlapArticleIds list. "
             "Exclude medical, survival, extreme-cold, "
-            "emergency and other high-stakes advice. Return ONLY {proposals:[...]}. Each proposal has exactly "
+            "emergency and other high-stakes advice. Return only the fields in the response schema. Each proposal has exactly "
             "slug,title,categoryId,productIds,topicType,query,readerQuestion,intent,outline,priority,"
-            "overlapRationale,selectionReason,sourceIds,proposedAction,overlapArticleIds,needsStatus." + EDITORIAL_LEARNINGS_NOTE,
+            "overlapRationale,selectionReason,sourceIds,proposedAction,overlapArticleIds,needsStatus."
+            + weekly_instruction + EDITORIAL_LEARNINGS_NOTE,
             data, "claude-sonnet-4-6", schema=mixed_research_schema(context))
-        if not isinstance(result, dict) or set(result) != {"proposals"}:
+        keys = {'proposals', 'weeklyChoice'} if options else {'proposals'}
+        if not isinstance(result, dict) or set(result) != keys:
             raise ModelError("Invalid mixed research response")
+        if options:
+            from editorial_learning import weekly_choices
+            if result['weeklyChoice'] not in weekly_choices(options):
+                raise ModelError('Invalid weekly editorial choice')
         catalog_ids = {item["id"] for item in context.get("catalog", [])
                        if isinstance(item, dict) and _text(item.get("id"))}
         existing_ids = {item["id"] for item in context.get("existingArticles", [])
@@ -688,7 +709,7 @@ class Models:
         if not valid:
             raise ResearchProposalsRejected(rejected[0]['reason'], response_id=record['responseId'],
                                             count=len(raw), rejections=rejected) from first_error
-        result = {'proposals': valid}
+        result = {'proposals': valid, **({'weeklyChoice': result['weeklyChoice']} if options else {})}
         if rejected:
             result.update(contractRejections=rejected, rawProposalCount=len(raw), responseId=record['responseId'])
         return result
@@ -1207,7 +1228,7 @@ class Models:
             "conditions differ, infer safety temperatures, or add warming/insulating gas-can advice. "
             "Follow supplied social rules, pinned owner WISE-AS raw text and approved factual constraints. "
             "Wit / Insight / Sincere / Empth / AI-free / Sense retain the owner meanings. "
-            "Do not post or claim approval.")
+            "Do not post or claim approval." + EDITORIAL_LEARNINGS_NOTE)
         source = copy.deepcopy(bundle)
         data = {"bundle": source, "url": url}
         for attempt in range(2):

@@ -314,6 +314,12 @@ class Reporter:
                     # existing report send/reconciliation outcome or trigger retry.
                     pass
                 text = report['text']
+                if kind == 'weekly':
+                    from editorial_learning import (load_editorial_learnings, read_weekly_decision,
+                                                    weekly_options, weekly_report_section)
+                    observations = load_editorial_learnings(self.root, weekly_period=period)
+                    text += '\n\n【週次レビュー】\n' + weekly_report_section(
+                        weekly_options(observations), read_weekly_decision(self.root, now, include_hold=True))
                 unavailable = kind == 'monthly' and not all(report['evidence'].get(k) for k in ('current', 'ga4'))
                 text = editorial_report(jobs, now=now, rolling=kind == 'weekly', kind=kind) + '\n\n' + text
                 text += '\n\n' + seo_status(self.config.get('seoStateRoot'), self.root, kind=kind, now=now)

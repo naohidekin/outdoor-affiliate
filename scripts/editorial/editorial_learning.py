@@ -430,10 +430,12 @@ def _safe_observation(value):
     }
 
 
-def load_editorial_learnings(root, limit=MAX_PROJECTED):
+def load_editorial_learnings(root, limit=MAX_PROJECTED, *, weekly_period=None):
     """Project recent immutable observations into a bounded, non-factual model input."""
     if type(limit) is not int or not 0 <= limit <= MAX_PROJECTED:
         raise ValueError('learning_projection_limit_invalid')
+    if limit == 0:
+        return []
     folder = Path(root).resolve() / 'postpublication-learning'
     if folder.is_symlink():
         return []
@@ -454,6 +456,8 @@ def load_editorial_learnings(root, limit=MAX_PROJECTED):
         receipt = _read(path)
         if (not receipt or receipt.get('schemaVersion') != 1
                 or receipt.get('status') != 'measured_observations'
+                or (weekly_period is not None and (receipt.get('kind'), receipt.get('period'))
+                    != ('weekly', weekly_period))
                 or not HASH.fullmatch(str(receipt.get('metricSourceSha256') or ''))
                 or not HASH.fullmatch(str(receipt.get('receiptContentSha256') or ''))
                 or path.stem != receipt['receiptContentSha256']
@@ -481,3 +485,111 @@ def load_editorial_learnings(root, limit=MAX_PROJECTED):
             if len(selected) >= limit:
                 return selected
     return selected
+
+
+# Claude chooses one treatment to try. The number and the reader topic are
+# projected locally so a model cannot manufacture a metric or a sales claim.
+WEEKLY_TREATMENTS = {
+    'decision_first': '冒頭で読者の選び分けを先に示す',
+    'comparison_first': '判断に必要な比較項目を先に示す',
+    'checklist_first': '読者が自分で確認できる手順を先に示す',
+}
+
+
+def weekly_options(observations):
+    options = {}
+    for row in observations:
+        measures = row['measurement']
+        for source, key, label in (('gsc', 'clicks', 'GSC 検索クリック'),
+                                   ('ga4', 'engagedSessions', 'GA4 エンゲージのあったセッション')):
+            measurement = measures.get(source)
+            if not measurement or measurement['versionWindow'] != 'current_revision_full_window':
+                continue
+            if source == 'ga4' and measurement['coverageVerified'] is not True:
+                continue
+            number = measurement.get(key)
+            if number is None or number <= 0:
+                continue
+            article = row['article']
+            if article.get('title'):
+                options[str(len(options) + 1)] = {
+                    'readerTopic': article['title'], 'url': article['url'], 'revision': article['revision'],
+                    'metric': label, 'value': number, 'period': measurement['period'],
+                    'metricSourceSha256': row['metricSourceSha256'],
+                }
+                break
+    return options
+
+
+def weekly_choices(options):
+    return ['hold', *(f'{key}/{treatment}' for key in options for treatment in WEEKLY_TREATMENTS)]
+
+
+def weekly_decision(options, choice, period):
+    if choice == 'hold':
+        return None
+    if choice not in weekly_choices(options):
+        raise ValueError('weekly_decision_invalid')
+    key, treatment = choice.split('/')
+    return {'productionPeriod': period, 'evidence': options[key], 'choice': treatment,
+            'experiment': WEEKLY_TREATMENTS[treatment], 'causalAttribution': False}
+
+
+def read_weekly_decision(root, now=None, *, include_hold=False):
+    now = _now(now)
+    friday = now.date() - timedelta(days=(now.weekday() - 4) % 7)
+    for date in (friday, friday - timedelta(days=7)):
+        path = Path(root) / 'weekly-editorial-decisions' / (date.isoformat() + '.json')
+        value = _read(path)
+        if value and value.get('productionPeriod') == date.isoformat():
+            decision = value.get('decision')
+            if (isinstance(decision, dict) and decision.get('choice') in WEEKLY_TREATMENTS
+                    and decision.get('experiment') == WEEKLY_TREATMENTS[decision['choice']]
+                    and value.get('decisionSha256') == _hash(decision)):
+                return decision
+            if include_hold and decision is None and value.get('decisionSha256') == _hash(None):
+                return {'choice': 'hold', 'productionPeriod': date.isoformat()}
+            return None
+    return None
+
+
+def store_weekly_decision(root, period, options, choice):
+    from reporting import _atomic
+    decision = weekly_decision(options, choice, period)
+    _atomic(Path(root) / 'weekly-editorial-decisions' / (period + '.json'),
+            {'productionPeriod': period, 'decision': decision, 'decisionSha256': _hash(decision)})
+
+
+def weekly_report_section(options, decision):
+    def describe(row):
+        period = row['period']
+        return (f"反応があった記事のテーマ（悩みの手がかり）　{row['readerTopic']}\n"
+                f"根拠　{row['metric']} {row['value']:g}件"
+                f"（{period['startDate']}〜{period['endDate']}・ページ単位）")
+
+    if decision and decision['choice'] != 'hold':
+        return (describe(decision['evidence']) + f"\n試す改善1つ　{decision['experiment']}"
+                f"（{decision['productionPeriod']}制作枠で決定）")
+    measured = (describe(next(iter(options.values()))) if options else
+                '反応と根拠　判定に使える記事単位の実測なし')
+    if decision:
+        return measured + f"\n試す改善1つ　保留（{decision['productionPeriod']}制作枠で判断）"
+    return measured + ('\n試す改善1つ　週次の企画判断待ち' if options else '\n試す改善1つ　保留')
+
+
+def store_threads_preview(root, job, proposal, review):
+    from ledger import fingerprint
+    from reporting import _atomic
+    url = _article_url(job)
+    if (not url or review.get('passed') is not True or review.get('fingerprint') != fingerprint(proposal)
+            or proposal.get('platform') != 'x' or url != proposal.get('url')):
+        return
+    article_revision = job['revision']
+    draft = {
+        'platform': 'threads', 'status': 'draft_pending_platform_review',
+        'articleRevision': article_revision, 'sourceSocialRevision': review['fingerprint'],
+        'text': proposal['text'] + '\n\n' + proposal['url'], 'articleUrl': proposal['url'],
+        'images': proposal.get('images', []), 'approval': None, 'targetAccount': None,
+    }
+    path = Path(root) / 'threads-previews' / article_revision / (review['fingerprint'] + '.json')
+    _atomic(path, {**draft, 'draftSha256': fingerprint(draft)})
