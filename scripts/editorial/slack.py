@@ -368,7 +368,7 @@ class Slack:
         for image, url in delivery_images:
             text = '画像：' + str(product_names.get(image.get('productId'), article['title']))
             parts.append(self.post(text, [{'type': 'image', 'image_url': url, 'alt_text': text}]))
-        if job.get('kind') == 'article_revision':
+        if not social and job.get('kind') == 'article_revision':
             from inherited_advice import validate_presentation
             inherited = validate_presentation(bundle.get('inheritedPresentationContext'), article['slug'])
             if inherited['kind'] == 'unchanged_medical_advice':
@@ -376,7 +376,7 @@ class Slack:
                 for part in chunks(label + '\n' + inherited['renderedText']):
                     parts.append(self.post(label, [{'type': 'section', 'text': {'type': 'plain_text', 'text': part, 'emoji': False}}]))
         values = {k: request[k] for k in ('request_id', 'article_id', 'manifest_hash', 'nonce')}
-        revision = job.get('kind') == 'article_revision'
+        revision = not social and job.get('kind') == 'article_revision'
         approve_label = ('再開後の公開を承認' if revision and self.execution_suspended else
                          '本文・画像を承認してBuffer予約' if buffer_x else
                          '再開後のX投稿を承認' if auto_x and self.execution_suspended else

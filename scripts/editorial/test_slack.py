@@ -629,6 +629,24 @@ class SlackTests(unittest.TestCase):
         self.assertIn('Xへの投稿は手動です。', card[0]['text']['text'])
         self.assertNotIn('接続の復旧待ち', card[0]['text']['text'])
 
+    def test_revision_social_card_stays_a_separate_buffer_approval(self):
+        proposal = {'text': '告知', 'replyText': 'https://camp-gear-lab.com/articles/bag',
+                    'images': [], 'deliveryMode': 'buffer_x', 'targetAccountIdX': '1234',
+                    'buffer': {'organizationId': 'org', 'channelId': 'channel',
+                               'schedulingPolicy': 'next_available_slot'}}
+        job = {'kind': 'article_revision', 'bundle': {'article': {'title': '寝袋', 'slug': 'bag'}},
+               'revisionContext': {'changeSummary': '記事のみの変更概要'}, 'social': {'proposal': proposal}}
+        request = {'kind': 'social', 'request_id': 'r', 'article_id': 'a',
+                   'manifest_hash': 'social-version', 'nonce': 'n'}
+        with patch.object(Slack, 'post', return_value={'message_ts': '1793000000.123456'}) as post:
+            Slack(self.config, call=self.call).deliver(job, request)
+        card = post.call_args_list[-1].args[1]
+        self.assertIn('Buffer', card[0]['text']['text'])
+        self.assertNotIn('記事のみの変更概要', card[0]['text']['text'])
+        button = card[1]['elements'][0]
+        self.assertEqual('本文・画像を承認してBuffer予約', button['text']['text'])
+        self.assertEqual('social-version', json.loads(button['value'])['manifest_hash'])
+
     def test_auto_x_disabled_connection_saves_intent_without_immediate_post_promise(self):
         job = {'id': 'article-test', 'bundle': {'article': {'title': '記事'}},
                'social': {'proposal': {'text': '広告 告知', 'replyText': 'https://example.com/article',
