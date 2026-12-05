@@ -2273,6 +2273,11 @@ class Runtime:
                 return {'status': 'awaiting_astra_review', 'deferred': True,
                         **({'qualityStatus': quality_result.get('status')}
                            if isinstance(quality_result, dict) else {})}
+        if kind == 'article' and 'isukaUpdate' in (job.get('revisionContext') or {}):
+            staged = self.publisher('stage-revision', job)
+            if (staged.get('status') != 'private_revision' or staged.get('revision') != job['revision']
+                    or staged.get('articleId') != job['bundle']['article']['id']):
+                raise ValueError('ISUKA private revision staging failed')
         with sqlite3.connect(self.ledger.db_path) as db:
             rows = db.execute('SELECT data FROM requests WHERE job_id=? AND kind=? ORDER BY rowid DESC', (id, kind)).fetchall()
         active = next((json.loads(row[0]) for row in rows if json.loads(row[0])['status'] in ('created', 'delivered')), None)
@@ -2280,11 +2285,6 @@ class Runtime:
             if datetime.fromisoformat(active['expires_at']) > datetime.now(JST):
                 return {'status': 'already_delivered'}
             active = None
-        if kind == 'article' and 'isukaUpdate' in (job.get('revisionContext') or {}):
-            staged = self.publisher('stage-revision', job)
-            if (staged.get('status') != 'private_revision' or staged.get('revision') != job['revision']
-                    or staged.get('articleId') != job['bundle']['article']['id']):
-                raise ValueError('ISUKA private revision staging failed')
         req = active or self.ledger.create_request(id, kind)
         marker = self.root / 'deliveries' / (req['request_id'] + '.json')
         if marker.exists():
