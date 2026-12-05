@@ -22,6 +22,8 @@ MAX_PROPOSALS = 9
 MONTBELL_LAYERING_URL = "https://www.montbell.jp/generalpage/disp.php?id=507"
 MONTBELL_SOFTSHELL_URL = "https://www.montbell.jp/generalpage/disp.php?id=504"
 THERMAREST_PAD_GUIDE_URL = "https://cascadedesigns.com/en-ca/blogs/thermarest-gear/ultimate-guide-sleeping-pads"
+WINTER_PAD_SLUG = "winter-camp-mat-stacking-vs-single-pad"
+WINTER_PAD_RELATED_URL = "https://camp-gear-lab.com/articles/cot-vs-mat-comparison"
 PUBLIC_SOURCE_ALLOWLIST = {
     "https://www.coleman.co.jp/customersupport/faq/": "tent-care",
     "https://www.snowpeak.co.jp/contents/campstarterbook/": "camp-care",
@@ -1077,8 +1079,29 @@ def _score_rationale(proposal, basis, matches, direct, proxy):
             "aiPriority": proposal.get("priority")}
 
 
+def winter_pad_nomination(signals, existing, category_ids):
+    source = "public:thermarest-pad-r-value-stacking"
+    related = next((row for row in existing if row.get("slug") == "cot-vs-mat-comparison"), {})
+    proxy = next((row for row in signals if row.get("kind") == "gsc"
+                  and row.get("locator") == WINTER_PAD_RELATED_URL
+                  and _has_observed_metric(row.get("metrics"))), None)
+    if not proxy or source not in {row.get("id") for row in signals} or related.get("categoryId") not in category_ids:
+        return None
+    proposal = {"slug": WINTER_PAD_SLUG, "categoryId": related["categoryId"], "productIds": [],
+                "title": "冬キャンプのスリーピングマットは重ね敷きと高断熱1枚のどちらを選ぶ？",
+                "topicType": "knowhow", "query": "冬キャンプ スリーピングマット 重ね敷き R値 比較",
+                "readerQuestion": "手持ちのスリーピングマットを重ねるか、高断熱の1枚を買うか？",
+                "intent": "informational", "outline": ["手持ちのマットのR値と幅を確認",
+                    "重ね敷きと高断熱1枚の比較", "収納とずれやすさで判断"],
+                "priority": 90, "overlapRationale": "コットとの比較記事とは用途と判断軸が異なる",
+                "selectionReason": "本人指定。検索実績は関連ページの代理指標",
+                "sourceIds": [source, proxy["id"]], "proposedAction": "new",
+                "overlapArticleIds": [], "needsStatus": "not_applicable"}
+    return validate_proposals([proposal], catalog_ids=(), category_ids=category_ids)[0]
+
+
 def select_proposals(proposals, *, signals, existing, queued, feed, limit=3,
-                     classify_topic=None):
+                     classify_topic=None, preferred_slug=None):
     """Deterministic relevant-need and full-index overlap gate."""
     if classify_topic is None:
         try:
@@ -1169,13 +1192,15 @@ def select_proposals(proposals, *, signals, existing, queued, feed, limit=3,
         query_count = strength["queryCount"] if strength["queryCount"] is not None else -1
         impressions = strength["impressions"] if strength["impressions"] is not None else -1
         preference = min(2, len(rationale["preferenceReasons"]))
-        return (-rationale["needTier"], -preference, -query_count, -impressions,
+        return (item[1]["slug"] != preferred_slug, -rationale["needTier"], -preference, -query_count, -impressions,
                 -facet_count, -item[1]["priority"], item[1]["slug"], item[0])
     eligible.sort(key=rank)
     chosen = eligible[:min(limit, 3)]
     eligible = eligible[min(limit, 3):]
-    for _, _, record in chosen:
-        record.update(status="selected", reason="deterministic_relevant_need_rank")
+    for _, proposal, record in chosen:
+        reason = ("owner_nominated_qualified" if proposal["slug"] == preferred_slug
+                  else "deterministic_relevant_need_rank")
+        record.update(status="selected", reason=reason)
     for _, _, record in eligible:
         record.update(status="rejected", reason="period_selection_limit")
     selected = [item["proposal"] for item in decisions if item["status"] == "selected"]

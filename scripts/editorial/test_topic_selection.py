@@ -130,6 +130,33 @@ def nonproduct_bundle():
 
 
 class TopicSelectionTests(unittest.TestCase):
+    def test_winter_pad_nomination_uses_only_observed_related_signal_and_verified_scope(self):
+        from topic_selection import WINTER_PAD_RELATED_URL, WINTER_PAD_SLUG, winter_pad_nomination
+        source = 'public:thermarest-pad-r-value-stacking'
+        existing = [{'id': 'cot', 'slug': 'cot-vs-mat-comparison', 'title': 'コットとスリーピングマットを比較',
+                     'categoryId': 'sleeping-bag'}]
+        proxy = {'kind': 'gsc', 'id': 'gsc:pad', 'locator': WINTER_PAD_RELATED_URL, 'metrics': {'impressions': 10}}
+        primary = {'id': source, 'kind': 'public_reference', 'scope': 'pad-r-value-stacking'}
+        evidence = [proxy, primary]
+        nomination = winter_pad_nomination(evidence, existing, {'sleeping-bag'})
+        self.assertEqual(WINTER_PAD_SLUG, nomination['slug'])
+        self.assertEqual([source, proxy['id']], nomination['sourceIds'])
+        self.assertIsNone(winter_pad_nomination([primary], existing, {'sleeping-bag'}))
+        self.assertIsNone(winter_pad_nomination([proxy], existing, {'sleeping-bag'}))
+
+    def test_preferred_topic_cannot_override_quality_or_full_pool(self):
+        first = proposal('tent-preferred', 'テントを乾かす手順は？', 1)
+        second = proposal('other-layering', '重ね着の順番は？', 99,
+                          sourceIds=['demand:layer', 'public:montbell-layering'])
+        kwargs = dict(signals=signals(), existing=[], queued=[], feed=feed(), classify_topic=topic_facets)
+        selected = select_proposals([second, first], **kwargs, limit=1, preferred_slug=first['slug'])
+        self.assertEqual([first], selected['selected'])
+        self.assertEqual('owner_nominated_qualified', selected['decisions'][1]['reason'])
+        bad = dict(first, sourceIds=['unverified'])
+        result = select_proposals([second, bad], **kwargs, limit=2, preferred_slug=first['slug'])
+        self.assertEqual('insufficient_qualified_period_pool', result['holdReason'])
+        self.assertEqual([], result['selected'])
+
     def test_pad_stacking_binds_the_exact_source_and_rejects_temperature_claims(self):
         def request(url, _headers):
             if url != THERMAREST_PAD_GUIDE_URL:

@@ -730,7 +730,9 @@ class Runtime:
                         output_path=self.root / 'public-sources' / (week + '.json'), now=now)
                     research_context = self._research_context(
                         context, feed=feed, existing_summaries=compact_article_summaries(existing_index))
+                    nominated = None
                     if week == '2026-12-11':
+                        from topic_selection import WINTER_PAD_SLUG, WINTER_PAD_RELATED_URL, winter_pad_nomination
                         if self.config.get('dailyMetricsEnabled') is True:
                             from analytics import _gsc
                             from daily_metrics import read_fresh_daily_metrics
@@ -738,7 +740,7 @@ class Runtime:
                                 current = read_fresh_daily_metrics(self.config, now)['current']
                             except ValueError:
                                 current = {}
-                            target = 'https://camp-gear-lab.com/articles/cot-vs-mat-comparison'
+                            target = WINTER_PAD_RELATED_URL
                             period_fields = ('status', 'siteUrl', 'country', 'searchType', 'dateBasis',
                                              'startDate', 'endDate', 'settledThrough')
                             related = {key: current[key] for key in period_fields if key in current}
@@ -759,6 +761,11 @@ class Runtime:
                             'The winter sleeping-bag guide is a separate existing-article revision. '
                             'Keep new proposals distinct from the existing cot-versus-mat and cold-weather guides, '
                             'and route to an update or hold if overlap or evidence warrants it.')
+                        nominated = winter_pad_nomination(research_context['editorialSignals'], existing_index,
+                                                          {row['id'] for row in research_context['categories']})
+                        if nominated:
+                            research_context['instructions'] += (' The ordered mat topic is supplied separately. '
+                                'Use at most eight proposals for other topics.')
                     # Preserve the exact, secret-checked context before the API
                     # boundary; a later repair must not erase the first input.
                     public_checker = self.models if isinstance(self.models, Models) else Models(self.env)
@@ -776,17 +783,19 @@ class Runtime:
                         if research_repair_kind == 'response'
                         else (lambda: self.models.research_mixed(research_context)))
                     proposals = research_result['proposals']
+                    if nominated:
+                        proposals = [nominated, *[p for p in proposals if p['slug'] != WINTER_PAD_SLUG][:8]]
                     research_metadata = {key: copy.deepcopy(research_result[key]) for key in
                         ('contractRejections', 'rawProposalCount', 'responseId') if key in research_result}
                     research_metadata['researchContextSha256'] = fingerprint(research_context)
                     selection = select_proposals(
                         proposals, signals=research_context['editorialSignals'],
                         existing=existing_index, queued=context['queuedThemes'],
-                        feed=feed, limit=3)
+                        feed=feed, limit=3, preferred_slug=nominated['slug'] if nominated else None)
                     themes = [bind_nonproduct_theme(theme, feed) for theme in selection['selected']]
                     genre_coverage = {}
                     qualified_reasons = {'deterministic_priority_with_soft_variety',
-                                         'deterministic_relevant_need_rank',
+                                         'deterministic_relevant_need_rank', 'owner_nominated_qualified',
                                          'insufficient_qualified_period_pool', 'period_selection_limit'}
                     for genre in sorted(TOPIC_TYPES):
                         rows = [decision for decision in selection['decisions']
