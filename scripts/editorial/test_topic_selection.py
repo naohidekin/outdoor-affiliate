@@ -130,6 +130,18 @@ def nonproduct_bundle():
 
 
 class TopicSelectionTests(unittest.TestCase):
+    def test_amenity_layout_nomination_requires_exact_products_and_related_gsc(self):
+        from topic_selection import AMENITY_LAYOUT_RELATED_URL, AMENITY_LAYOUT_SLUG, amenity_layout_nomination
+        products = {"tent-sp-amenity-dome-2", "tent-sp-amenity-dome-3"}
+        signal = {"id": "gsc:old-l", "kind": "gsc", "locator": AMENITY_LAYOUT_RELATED_URL,
+                  "metrics": {"impressions": 30}}
+        candidate = amenity_layout_nomination([signal], products, {"tent"})
+        self.assertEqual(AMENITY_LAYOUT_SLUG, candidate["slug"])
+        self.assertEqual(["gsc:old-l"], candidate["sourceIds"])
+        self.assertEqual(products, set(candidate["productIds"]))
+        self.assertIsNone(amenity_layout_nomination([], products, {"tent"}))
+        self.assertIsNone(amenity_layout_nomination([signal], {"tent-002"}, {"tent"}))
+
     def test_winter_pad_nomination_uses_only_observed_related_signal_and_verified_scope(self):
         from topic_selection import WINTER_PAD_RELATED_URL, WINTER_PAD_SLUG, winter_pad_nomination
         source = 'public:thermarest-pad-r-value-stacking'
@@ -149,11 +161,11 @@ class TopicSelectionTests(unittest.TestCase):
         second = proposal('other-layering', '重ね着の順番は？', 99,
                           sourceIds=['demand:layer', 'public:montbell-layering'])
         kwargs = dict(signals=signals(), existing=[], queued=[], feed=feed(), classify_topic=topic_facets)
-        selected = select_proposals([second, first], **kwargs, limit=1, preferred_slug=first['slug'])
+        selected = select_proposals([second, first], **kwargs, limit=1, preferred_slugs=(first['slug'],))
         self.assertEqual([first], selected['selected'])
         self.assertEqual('owner_nominated_qualified', selected['decisions'][1]['reason'])
         bad = dict(first, sourceIds=['unverified'])
-        result = select_proposals([second, bad], **kwargs, limit=2, preferred_slug=first['slug'])
+        result = select_proposals([second, bad], **kwargs, limit=2, preferred_slugs=(first['slug'],))
         self.assertEqual('insufficient_qualified_period_pool', result['holdReason'])
         self.assertEqual([], result['selected'])
 

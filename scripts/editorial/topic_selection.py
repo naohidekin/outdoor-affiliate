@@ -1100,8 +1100,33 @@ def winter_pad_nomination(signals, existing, category_ids):
     return validate_proposals([proposal], catalog_ids=(), category_ids=category_ids)[0]
 
 
+
+AMENITY_LAYOUT_SLUG = "amenity-dome-2-3-sleep-layout"
+AMENITY_LAYOUT_RELATED_URL = "https://camp-gear-lab.com/articles/snow-peak-amenity-dome-l-10year-review"
+
+
+def amenity_layout_nomination(signals, catalog_ids, category_ids):
+    product_ids = ["tent-sp-amenity-dome-2", "tent-sp-amenity-dome-3"]
+    proxy = next((row for row in signals if row.get("kind") == "gsc"
+                  and row.get("locator") == AMENITY_LAYOUT_RELATED_URL
+                  and _has_observed_metric(row.get("metrics"))), None)
+    if not proxy or not set(product_ids).issubset(catalog_ids) or "tent" not in category_ids:
+        return None
+    proposal = {"slug": AMENITY_LAYOUT_SLUG, "categoryId": "tent", "productIds": product_ids,
+                "title": "アメニティドーム2と3、手持ちの寝具と荷物は収まる？",
+                "topicType": "product", "query": "アメニティドーム2 アメニティドーム3 テント 寝具 荷物",
+                "readerQuestion": "買う前に寝具の幅と荷物スペースをどう見積もる？",
+                "intent": "commercial_investigation", "outline": ["新型2と3の型番を確認",
+                    "寝具を並べる床面の測り方", "出入りと荷物の余白を整理"],
+                "priority": 95, "overlapRationale": "旧Lのレイアウトや世代比較と区別し、現行2・3の配置に限定",
+                "selectionReason": "本人指定。検索実績は関連ページの代理指標",
+                "sourceIds": [proxy["id"]], "proposedAction": "new",
+                "overlapArticleIds": [], "needsStatus": "not_applicable"}
+    return validate_proposals([proposal], catalog_ids=catalog_ids, category_ids=category_ids)[0]
+
+
 def select_proposals(proposals, *, signals, existing, queued, feed, limit=3,
-                     classify_topic=None, preferred_slug=None):
+                     classify_topic=None, preferred_slugs=()):
     """Deterministic relevant-need and full-index overlap gate."""
     if classify_topic is None:
         try:
@@ -1185,6 +1210,8 @@ def select_proposals(proposals, *, signals, existing, queued, feed, limit=3,
         decisions.append(record)
         if record["status"] in ("eligible", "selected", "existing_update"):
             seen.append(proposal)
+    preference_order = {slug: index for index, slug in enumerate(preferred_slugs)}
+
     def rank(item):
         rationale = item[2]["scoreRationale"]
         facet_count = min(3, sum(bool(values) for values in rationale["matchedFacets"].values()))
@@ -1192,13 +1219,13 @@ def select_proposals(proposals, *, signals, existing, queued, feed, limit=3,
         query_count = strength["queryCount"] if strength["queryCount"] is not None else -1
         impressions = strength["impressions"] if strength["impressions"] is not None else -1
         preference = min(2, len(rationale["preferenceReasons"]))
-        return (item[1]["slug"] != preferred_slug, -rationale["needTier"], -preference, -query_count, -impressions,
+        return (preference_order.get(item[1]["slug"], len(preference_order)), -rationale["needTier"], -preference, -query_count, -impressions,
                 -facet_count, -item[1]["priority"], item[1]["slug"], item[0])
     eligible.sort(key=rank)
     chosen = eligible[:min(limit, 3)]
     eligible = eligible[min(limit, 3):]
     for _, proposal, record in chosen:
-        reason = ("owner_nominated_qualified" if proposal["slug"] == preferred_slug
+        reason = ("owner_nominated_qualified" if proposal["slug"] in preference_order
                   else "deterministic_relevant_need_rank")
         record.update(status="selected", reason=reason)
     for _, _, record in eligible:

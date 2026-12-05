@@ -738,9 +738,10 @@ class Runtime:
                         self.root, weekly_period=monday.isoformat()))
                     if options and not research_repair:
                         research_context['weeklyOptions'] = options
-                    nominated = None
+                    nominations = []
                     if week == '2026-12-11':
-                        from topic_selection import WINTER_PAD_SLUG, WINTER_PAD_RELATED_URL, winter_pad_nomination
+                        from topic_selection import (AMENITY_LAYOUT_RELATED_URL, WINTER_PAD_RELATED_URL,
+                                                     amenity_layout_nomination, winter_pad_nomination)
                         if self.config.get('dailyMetricsEnabled') is True:
                             from analytics import _gsc
                             from daily_metrics import read_fresh_daily_metrics
@@ -748,12 +749,12 @@ class Runtime:
                                 current = read_fresh_daily_metrics(self.config, now)['current']
                             except ValueError:
                                 current = {}
-                            target = WINTER_PAD_RELATED_URL
+                            targets = {AMENITY_LAYOUT_RELATED_URL, WINTER_PAD_RELATED_URL}
                             period_fields = ('status', 'siteUrl', 'country', 'searchType', 'dateBasis',
                                              'startDate', 'endDate', 'settledThrough')
                             related = {key: current[key] for key in period_fields if key in current}
                             related['pages'] = [page for page in current.get('pages', [])
-                                                if isinstance(page, dict) and page.get('url') == target]
+                                                if isinstance(page, dict) and page.get('url') in targets]
                             signal = editorial_signals({'evidence': {'current': _gsc(related, now, [], 'GSC')}}, {})
                             known = {row['id'] for row in research_context['editorialSignals']}
                             research_context['editorialSignals'].extend(row for row in signal if row['id'] not in known)
@@ -774,12 +775,25 @@ class Runtime:
                             'the route before writing the rationale: new means overlapArticleIds=[], existing_update '
                             'means at least one exact supplied existing article ID, and hold means no confirmed target. '
                             'If a reader decision is already covered, choose existing_update or hold. Do not clear '
-                            'a real overlap or duplicate another proposal to fill the pool.')
-                        nominated = winter_pad_nomination(research_context['editorialSignals'], existing_index,
-                                                          {row['id'] for row in research_context['categories']})
-                        if nominated:
-                            research_context['instructions'] += (' The ordered mat topic is supplied separately. '
-                                'Use at most eight proposals for other topics.')
+                            'a real overlap or duplicate another proposal to fill the pool. '
+                            'When adequately supported, prioritize the owner-requested Amenity Dome 2/3 layouts. '
+                            'Use exact current SD-020 and SD-030, not old L, and compare sleeping gear, bags, '
+                            'and door clearance. The old L GSC row is a related-page proxy. '
+                            'Investigate family LED lighting that can be shared among people as an alternative '
+                            'to the low-signal Sugoissu chair. Do not apply Coleman plus specifications to '
+                            'the older lantern or propose unlisted product IDs.')
+                        category_ids = {row['id'] for row in research_context['categories']}
+                        catalog_ids = {row['id'] for row in context['products'] if row.get('id')
+                                       and all(row.get(field) for field in ('imageUrl', 'affiliateUrl', 'amazonUrl'))}
+                        signals = research_context['editorialSignals']
+                        nominations = [p for p in (
+                            amenity_layout_nomination(signals, catalog_ids, category_ids),
+                            winter_pad_nomination(signals, existing_index, category_ids)) if p]
+                        if nominations:
+                            slugs = ', '.join(p['slug'] for p in nominations)
+                            research_context['instructions'] += (
+                                f' Owner candidates supplied separately: {slugs}. '
+                                f'Use at most {9 - len(nominations)} proposals for other topics.')
                     # Preserve the exact, secret-checked context before the API
                     # boundary; a later repair must not erase the first input.
                     public_checker = self.models if isinstance(self.models, Models) else Models(self.env)
@@ -799,15 +813,17 @@ class Runtime:
                     proposals = research_result['proposals']
                     if 'weeklyOptions' in research_context:
                         store_weekly_decision(self.root, week, options, research_result['weeklyChoice'])
-                    if nominated:
-                        proposals = [nominated, *[p for p in proposals if p['slug'] != WINTER_PAD_SLUG][:8]]
+                    preferred_slugs = tuple(p['slug'] for p in nominations)
+                    if nominations:
+                        others = [p for p in proposals if p['slug'] not in preferred_slugs]
+                        proposals = nominations + others[:9 - len(nominations)]
                     research_metadata = {key: copy.deepcopy(research_result[key]) for key in
                         ('contractRejections', 'rawProposalCount', 'responseId') if key in research_result}
                     research_metadata['researchContextSha256'] = fingerprint(research_context)
                     selection = select_proposals(
                         proposals, signals=research_context['editorialSignals'],
                         existing=existing_index, queued=context['queuedThemes'],
-                        feed=feed, limit=3, preferred_slug=nominated['slug'] if nominated else None)
+                        feed=feed, limit=3, preferred_slugs=preferred_slugs)
                     themes = [bind_nonproduct_theme(theme, feed) for theme in selection['selected']]
                     genre_coverage = {}
                     qualified_reasons = {'deterministic_priority_with_soft_variety',
