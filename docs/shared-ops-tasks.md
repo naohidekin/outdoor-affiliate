@@ -120,8 +120,8 @@
 
 ### タスク
 
-- [ ] 1. 公式写真をダウンロードし、SHA256 が上記と一致することを確認する。
-- [ ] 2. `public/images/articles/isuka-air-dryght-670-tan.jpg` としてコミットする（デプロイ後の公開URL: https://camp-gear-lab.com/images/articles/isuka-air-dryght-670-tan.jpg ）。
+- [x] 1. 公式写真をダウンロードし、SHA256 が上記と一致することを確認する。
+- [x] 2. `public/images/articles/isuka-air-dryght-670-tan.jpg` としてコミットする（デプロイ後の公開URL: https://camp-gear-lab.com/images/articles/isuka-air-dryght-670-tan.jpg ）。
 - [ ] 3. 管理画面（https://camp-gear-lab.com/admin/articles）で slug `winter-sleeping-bag-ranking` を開き、本文の楽天画像URLを上記の公開URLに置き換え、クレジットを `写真提供：株式会社イスカ` に変更して保存する。本文は Supabase の articles テーブルが正で、GitHub の data/articles.json は旧版なので編集しないこと。
 - [ ] 4. ライブ記事で画像とクレジットが差し替わったことを確認する（ISR revalidate=21600 のため反映に最大6時間かかる場合がある。再生成の手当てがあれば行う）。商品カード3か所の楽天画像が変わっていないことも確認する。
 - [ ] 5. 完了したら、このボードの作業ログに結果（実施日・担当・確認したライブ状態）を記録する。
@@ -142,3 +142,4 @@
   - **ギア男 0件**。冬キャンプや関連タグで6時間以内の投稿は確認できたが、表示されたいいね・リポストが閾値を満たす投稿はなかった。
   - X API、投稿、投稿予約、Slack連携、定常収集の実装、自動化の再開は未実施。
 - 2026-12-07（Muse）: イスカ公式写真差し替えの依頼を追加（オーナー決定: 置き場所はリポジトリ public/images、管理画面で差し替え。クレジットは株式会社イスカ）。
+- 2026-12-07 21:37 JST（Codex）: イスカ公式写真の入手・配置を完了。500×500 JPEGのSHA256が指定値と一致し、コミット `7d31f009` の本番デプロイ後に[画像URL](https://camp-gear-lab.com/images/articles/isuka-air-dryght-670-tan.jpg)でHTTP 200・同一SHA256を確認。管理画面のログイン待ち。本文とクレジットの更新、記事上での最終確認はこれから。
