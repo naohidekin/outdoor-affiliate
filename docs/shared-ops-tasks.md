@@ -171,6 +171,10 @@
 
 ## 作業ログ
 
+- 2026-12-08（Codex、JST）GitHub中心運用への移行は中断。Cloud上の `main`（`e1edd140`）で `git status` がクリーンであることを確認し、`data/` をリポジトリ外にバックアップしてコピー元と照合した。Macの作業ツリーと `data/` のバックアップは未確認。
+  - pull前は articles 119件（公開118件、アーカイブ1件）、categories 22件、products 389件。`node scripts/pull-from-supabase.js --dry-run` は `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` が未設定のため、本番取得前にスキップされた。pull後の件数・差分は未確認。Cloudには `data/_sync-state.json` も存在しない。スクリプトは接続前に終了したため、同期状態の警告には到達していない。
+  - 本番pullとJSONのコミットは未実施。`winter-sleeping-bag-ranking` はCloudのJSONに旧版が残っており、イスカ公式写真のパスと `写真提供：株式会社イスカ` の記載は確認できなかった。本番新版との照合は保留。`db:sync` は未実行。Macの作業コピーで同期状態を確認でき次第、dry-run から再開する。
+
 - 2026-12-08（Muse）: GitHub中心運用への移行依頼を追加（オーナー承認済み）。前提は pull-from-supabase で JSON を本番155本に一致させること。移行完了まで db:sync は実行しない。
 
 - 2026-12-06（Muse）: このファイルを作成。現状チェックと改善プランを反映。
