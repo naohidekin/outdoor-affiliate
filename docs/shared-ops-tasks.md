@@ -147,8 +147,8 @@
 
 ## タスク
 
-- [ ] 1. Macで作業前に `git status` を確認し、未コミットの変更がない状態にする。`data/` をバックアップする（例: `cp -r data data.bak.20261208`）。
-- [ ] 2. `node scripts/pull-from-supabase.js --dry-run` を実行し、件数の変化を記録する（想定: articles 119 → 約155）。
+- [x] 1. Macで作業前に `git status` を確認し、未コミットの変更がない状態にする。`data/` をバックアップする（例: `cp -r data data.bak.20261208`）。
+- [x] 2. `node scripts/pull-from-supabase.js --dry-run` を実行し、件数の変化を記録する（想定: articles 119 → 約155）。
   `_sync-state.json` がない旨の警告が出た場合は、そのまま進めずボードに記録すること（管理画面で削除した記事が復活する可能性があるため）。
 - [ ] 3. 差分を確認したうえで `node scripts/pull-from-supabase.js` を実行し、書き戻したJSONをコミットする。
   `git diff --stat` と、slug `winter-sleeping-bag-ranking`（イスカ記事）が本番の新版になっていることを確認して記録する。
@@ -170,6 +170,10 @@
 - 投稿・自動化の再開はオーナー承認なしに行わないこと。
 
 ## 作業ログ
+
+- 2026-12-09（Codex、JST）Macの `~/dev/outdoor-affiliate` で手順1・2を完了し、書き戻し前で停止した。オーナー指定のとおり kill switch をGitHubの2026-06-20版（`enabled: false`、事業別では `business.drAuto` のみ `true`）へ復元し、今後の管理はGitHub経由とする。ローカル `main` を `3f7ff76` まで fast-forward し、Gitがクリーンで環境関連の未追跡3ファイルが `.env.local*` で無視されることを確認した。環境ファイルは保管したまま。リポジトリ外へ `data/` をバックアップし、62ファイルのSHA-256を照合した。
+  - dry-runの書き戻し予定件数は記事119→157（公開118→155、下書き0→1、アーカイブ1→1）、カテゴリ22→22、商品389→425（Supabase 423件とローカルの未同期2件）。レコード削除なし、同期状態の警告なし、対象外の新規3記事は取得結果に含まれない。
+  - `winter-sleeping-bag-ranking` はSupabaseの本文と公開記事の両方が楽天画像と旧クレジットのまま。`/images/articles/isuka-air-dryght-670-tan.jpg` 自体は公開URLで取得でき、ローカルとSHA-256が一致したが、本文に公式写真のパスと `写真提供：株式会社イスカ` は未反映。新版の確認条件を満たさず、公開リポジトリに入る差分には未公開下書き1件も含まれるため、JSONの書き戻し・データコミットは保留。再開前にSupabase本文の新版と下書きの扱いを確認する。`db:sync`、投稿、自動化の再開は未実施。
 
 - 2026-12-08（Codex、JST）Macの `~/dev/outdoor-affiliate` で移行を手順4の作業ツリー確認で停止。指定の作業ディレクトリ、`.env.local` の必須キー名2件（値は非表示）、`data/_sync-state.json` の存在を確認した。
   - ローカル `main`（`d3da26e`）の `git status` に `data/kill-switch.json` の未コミット変更1件と環境設定関連の未追跡ファイル3件があり、GitHubの `main`（停止確認時点の `2ae92d66`）から12コミット遅れていた。既存ファイルや設定は操作していない。
