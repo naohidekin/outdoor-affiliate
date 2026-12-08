@@ -171,6 +171,10 @@
 
 ## 作業ログ
 
+- 2026-12-08（Codex、JST）Macの `~/dev/outdoor-affiliate` で移行を手順4の作業ツリー確認で停止。指定の作業ディレクトリ、`.env.local` の必須キー名2件（値は非表示）、`data/_sync-state.json` の存在を確認した。
+  - ローカル `main`（`d3da26e`）の `git status` に `data/kill-switch.json` の未コミット変更1件と環境設定関連の未追跡ファイル3件があり、GitHubの `main`（停止確認時点の `2ae92d66`）から12コミット遅れていた。既存ファイルや設定は操作していない。
+  - 停止条件に従い、Mac側の `data/` バックアップの有無確認・再取得、dry-run、本番からのpull、JSONのコミット、件数差分の取得、`winter-sleeping-bag-ranking` の写真パス・クレジットの照合は保留。`db:sync` は未実行。再開はMacの作業ツリーがクリーンな状態で前提を再確認してから。
+
 - 2026-12-08（Codex、JST）GitHub中心運用への移行は中断。Cloud上の `main`（`e1edd140`）で `git status` がクリーンであることを確認し、`data/` をリポジトリ外にバックアップしてコピー元と照合した。Macの作業ツリーと `data/` のバックアップは未確認。
   - pull前は articles 119件（公開118件、アーカイブ1件）、categories 22件、products 389件。`node scripts/pull-from-supabase.js --dry-run` は `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` が未設定のため、本番取得前にスキップされた。pull後の件数・差分は未確認。Cloudには `data/_sync-state.json` も存在しない。スクリプトは接続前に終了したため、同期状態の警告には到達していない。
   - 本番pullとJSONのコミットは未実施。`winter-sleeping-bag-ranking` はCloudのJSONに旧版が残っており、イスカ公式写真のパスと `写真提供：株式会社イスカ` の記載は確認できなかった。本番新版との照合は保留。`db:sync` は未実行。Macの作業コピーで同期状態を確認でき次第、dry-run から再開する。
