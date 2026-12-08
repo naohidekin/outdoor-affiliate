@@ -126,7 +126,52 @@
 - [ ] 4. ライブ記事で画像とクレジットが差し替わったことを確認する（ISR revalidate=21600 のため反映に最大6時間かかる場合がある。再生成の手当てがあれば行う）。商品カード3か所の楽天画像が変わっていないことも確認する。
 - [ ] 5. 完了したら、このボードの作業ログに結果（実施日・担当・確認したライブ状態）を記録する。
 
+## Codex依頼 — Camp Gear LabをGitHub中心運用へ移行（2026-12-08）
+
+> 背景: オーナー方針として、記事の作成・編集は管理画面ではなくGitHub中心にしたい。
+> 本番の正は Supabase の articles テーブルで、管理画面はそのDBを直接編集する画面。
+> ただし既存パイプラインとして GitHub の `data/articles.json` → Macで `npm run db:sync` → Supabase → 公開がある。
+> 管理画面は今後、削除・緊急修正・クリック集計のときだけ使う。
+> 出典: `docs/local-files.md`（管理画面の実務用途は削除と集計が主、`db:sync` はupsertのみで削除しない）、
+> `scripts/sync-to-supabase.js`、`scripts/pull-from-supabase.js`（2026-12-08にMuseが実コードで確認済み）。
+
+## 移行の前提（ここが最重要）
+
+- リポジトリの `data/articles.json` は119本に対し、ライブは155本。約36本がSupabaseにしかない。
+  古いJSONから同期すると本番を上書きする事故が過去に起きているため、**JSONを本番に一致させるまで `db:sync` を走らせないこと**。
+- 逆方向のスクリプトは実在する: `scripts/pull-from-supabase.js`（Supabase → ローカルJSON）。
+  ただし package.json に npmスクリプトはないので、**`node scripts/pull-from-supabase.js` で直接実行すること**。
+- `db:sync` は既定で先に auto-pull する（`--no-pull` / `SKIP_AUTO_PULL=1` で無効化可）。
+  ただし pull失敗時は警告だけで同期を続行してしまうため、**移行完了までは `--no-pull` を使わず、pull単体で先に差分を確認すること**。
+  `--skip-git-check` も使わないこと。
+
+## タスク
+
+- [ ] 1. Macで作業前に `git status` を確認し、未コミットの変更がない状態にする。`data/` をバックアップする（例: `cp -r data data.bak.20261208`）。
+- [ ] 2. `node scripts/pull-from-supabase.js --dry-run` を実行し、件数の変化を記録する（想定: articles 119 → 約155）。
+  `_sync-state.json` がない旨の警告が出た場合は、そのまま進めずボードに記録すること（管理画面で削除した記事が復活する可能性があるため）。
+- [ ] 3. 差分を確認したうえで `node scripts/pull-from-supabase.js` を実行し、書き戻したJSONをコミットする。
+  `git diff --stat` と、slug `winter-sleeping-bag-ranking`（イスカ記事）が本番の新版になっていることを確認して記録する。
+  **この時点では `db:sync` を走らせないこと。** 3本の新規記事（下記slug）はまだJSONに入れないこと。
+- [ ] 4. 完了したら、このボードの作業ログに結果（実施日・pull前後の件数・コミット・イスカ記事の確認結果）を記録する。
+  これが終われば、以後はGitHub中心運用（JSON編集 → PR → Macで `db:sync`）に切り替えられる。
+
+## 移行後に進む3本（この依頼では実装しない）
+
+- ふるさと納税 `furusato-nozei-camp-gear`（本文完成・最優先、12月が勝負月）
+- ポータブル電源 `winter-camp-portable-power-guide`（本文完成、JackeryのA8タグ配置済み）
+- グランピング `glamping-guide-beginner`（本文完成、アゴダのA8タグ配置済み）
+
+## 禁止事項
+
+- `db:sync` の移行前実行、 `--no-pull`、`--skip-git-check` の使用。
+- JSON側の旧版イスカ記事を編集しての同期（pullで本番版に置き換わるのを待つこと）。
+- 管理画面での記事作成・編集（今後は削除・緊急修正・集計確認のみ）。
+- 投稿・自動化の再開はオーナー承認なしに行わないこと。
+
 ## 作業ログ
+
+- 2026-12-08（Muse）: GitHub中心運用への移行依頼を追加（オーナー承認済み）。前提は pull-from-supabase で JSON を本番155本に一致させること。移行完了まで db:sync は実行しない。
 
 - 2026-12-06（Muse）: このファイルを作成。現状チェックと改善プランを反映。
 - 2026-12-06（Muse）: Buffer＋Slack承認フローの診断結果から、Codex修正タスク8件を追加。
