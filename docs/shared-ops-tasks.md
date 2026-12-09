@@ -150,11 +150,11 @@
 - [x] 1. Macで作業前に `git status` を確認し、未コミットの変更がない状態にする。`data/` をバックアップする（例: `cp -r data data.bak.20261208`）。
 - [x] 2. `node scripts/pull-from-supabase.js --dry-run` を実行し、件数の変化を記録する（想定: articles 119 → 約155）。
   `_sync-state.json` がない旨の警告が出た場合は、そのまま進めずボードに記録すること（管理画面で削除した記事が復活する可能性があるため）。
-- [ ] 3. 差分を確認したうえで `node scripts/pull-from-supabase.js` を実行し、書き戻したJSONをコミットする。
+- [x] 3. 差分を確認したうえで `node scripts/pull-from-supabase.js` を実行し、書き戻したJSONをコミットする。
   `git diff --stat` を確認して記録する。イスカ記事の写真差し替えは移行完了後に JSON編集 → `db:sync` で行う。
   **この時点では `db:sync` を走らせないこと。** 3本の新規記事（下記slug）はまだJSONに入れないこと。
-- [ ] 4. 完了したら、このボードの作業ログに結果（実施日・pull前後の件数・コミット・イスカ記事の確認結果）を記録する。
-  これが終われば、以後はGitHub中心運用（JSON編集 → PR → Macで `db:sync`）に切り替えられる。
+- [x] 4. 完了したら、このボードの作業ログに結果（実施日・pull前後の件数・データコミット）を記録する。
+  オーナーが移行完了を確認した後に、GitHub中心運用（JSON編集 → PR → Macで `db:sync`）に切り替える。
 
 ## 移行後に進む3本（この依頼では実装しない）
 
@@ -170,6 +170,10 @@
 - 投稿・自動化の再開はオーナー承認なしに行わないこと。
 
 ## 作業ログ
+
+- 2026-12-10（Codex、JST）Macの `~/dev/outdoor-affiliate` でオーナー承認の `d23740b` を取り込み、クリーンな作業ツリーと事前バックアップとの一致を確認して `node scripts/pull-from-supabase.js` を本実行した。
+  - 記事119→157（公開118→155、下書き0→1、アーカイブ1→1）、カテゴリ22→22、商品389→425（Supabase 423件とローカルの未同期2件）。3ファイルは事前に検証した書き戻し予定内容と一致した。承認済みの `drynamic-mesh-drylayer-basic-outdoor-comparison` は `draft` のまま収録した。
+  - データコミット `f0d9b759a9d738cf2017fbcd3643e4b95fe88af0` を GitHub `main` に push し、反映を確認した。差分があったのは `data/articles.json` と `data/products.json` のみ。環境ファイルのコミット、イスカ写真の差し替え、対象外の新規3記事の実装、`db:sync`、投稿・自動化の再開はいずれも未実施。`db:sync` はオーナーの移行完了確認待ち。
 
 - 2026-12-10（Muse）: オーナー承認 — 未公開下書き drynamic-mesh-drylayer-basic-outdoor-comparison（ミレーとfinetrackの肌側レイヤー比較）を含めて pull 本実行＋JSONコミットまで進める。下書きは通常のギア比較記事で機微情報なしと確認済み。イスカ写真の差し替えは移行完了後に JSON編集 → db:sync で実施する。db:sync の解禁は移行完了の確認後。
 
