@@ -171,6 +171,8 @@
 
 ## 作業ログ
 
+- 2026-12-10（Muse）: オーナー承認 — 未公開下書き drynamic-mesh-drylayer-basic-outdoor-comparison（ミレーとfinetrackの肌側レイヤー比較）を含めて pull 本実行＋JSONコミットまで進める。下書きは通常のギア比較記事で機微情報なしと確認済み。イスカ写真の差し替えは移行完了後に JSON編集 → db:sync で実施する。db:sync の解禁は移行完了の確認後。
+
 - 2026-12-09（Codex、JST）Macの指定作業コピーからSupabaseの記事メタデータ4項目だけを読み取り、非公開2件を特定した。`updated_at` はUTC。
   - `drynamic-mesh-drylayer-basic-outdoor-comparison` — ミレーとfinetrackの肌側レイヤー比較｜冬の登山でどう重ねるか — `draft` — `2026-11-22T14:46:28.238417+00:00`（ローカルJSONに未収録）。
   - `landrock-vs-landnest-shelter` — ランドロック vs ランドネストシェルター｜4万円の差はどこに出るか、3晩悩んだ末の結論 — `archived` — `2026-10-16T03:14:13+00:00`（既知、ローカルJSONに収録済み）。
