@@ -122,9 +122,9 @@
 
 - [x] 1. 公式写真をダウンロードし、SHA256 が上記と一致することを確認する。
 - [x] 2. `public/images/articles/isuka-air-dryght-670-tan.jpg` としてコミットする（デプロイ後の公開URL: https://camp-gear-lab.com/images/articles/isuka-air-dryght-670-tan.jpg ）。
-- [ ] 3. 管理画面（https://camp-gear-lab.com/admin/articles）で slug `winter-sleeping-bag-ranking` を開き、本文の楽天画像URLを上記の公開URLに置き換え、クレジットを `写真提供：株式会社イスカ` に変更して保存する。本文は Supabase の articles テーブルが正で、GitHub の data/articles.json は旧版なので編集しないこと。
-- [ ] 4. ライブ記事で画像とクレジットが差し替わったことを確認する（ISR revalidate=21600 のため反映に最大6時間かかる場合がある。再生成の手当てがあれば行う）。商品カード3か所の楽天画像が変わっていないことも確認する。
-- [ ] 5. 完了したら、このボードの作業ログに結果（実施日・担当・確認したライブ状態）を記録する。
+- [x] 3. GitHub中心運用への移行をオーナーが確認後、`data/articles.json` の `winter-sleeping-bag-ranking` の画像行とクレジット行を差し替え、コミット・push して `db:sync` で反映する。
+- [x] 4. ライブ記事で画像とクレジットが差し替わったことを確認する（ISR revalidate=21600 のため反映に最大6時間かかる場合がある。再生成の手当てがあれば行う）。商品カード3か所の楽天画像が変わっていないことも確認する。
+- [x] 5. 完了したら、このボードの作業ログに結果（実施日・担当・確認したライブ状態）を記録する。
 
 ## Codex依頼 — Camp Gear LabをGitHub中心運用へ移行（2026-12-08）
 
@@ -170,6 +170,10 @@
 - 投稿・自動化の再開はオーナー承認なしに行わないこと。
 
 ## 作業ログ
+
+- 2026-12-10（Codex、JST）オーナーがGitHubの収録件数と下書き状態を照合して移行完了を確認し、`db:sync` を解禁。移行後の最初の作業として、`winter-sleeping-bag-ranking` のMarkdown本文の画像行とクレジット行のみを差し替え、`aa038275c668ab4b00a01e531cf40d0d0d6b8b5c` を `main` に push した。
+  - Macの指定作業コピーで `npm run db:sync -- --articles-only` を実行。auto-pull が編集を保持するよう同期時だけ対象記事の更新日時を進め、Gitコミットの差分は本文2行のみにした。記事152件同期完了、ISR再検証HTTP 200。Supabaseから対象本文を読み戻し、他の記事に本文・公開状態・商品参照の差分がないことも確認した。
+  - [公開記事](https://camp-gear-lab.com/articles/winter-sleeping-bag-ranking) は再検証後の最初の確認でHTTP 200。公式写真の画像URLと代替テキスト、`写真提供：株式会社イスカ` の表示を確認し、楽天の商品カード画像3点が前後で一致した。環境ファイルのコミット、対象外の新規記事、投稿・自動化の再開は未実施。
 
 - 2026-12-10（Codex、JST）Macの `~/dev/outdoor-affiliate` でオーナー承認の `d23740b` を取り込み、クリーンな作業ツリーと事前バックアップとの一致を確認して `node scripts/pull-from-supabase.js` を本実行した。
   - 記事119→157（公開118→155、下書き0→1、アーカイブ1→1）、カテゴリ22→22、商品389→425（Supabase 423件とローカルの未同期2件）。3ファイルは事前に検証した書き戻し予定内容と一致した。承認済みの `drynamic-mesh-drylayer-basic-outdoor-comparison` は `draft` のまま収録した。
