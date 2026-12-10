@@ -171,6 +171,10 @@
 
 ## 作業ログ
 
+- 2026-12-11 04:04〜04:06 JST（Codex）Macの指定作業コピーから `db-sync` を `scope=all`、`dry_run=true` で手動起動した。[Run 48623812345](https://github.com/naohidekin/outdoor-affiliate/actions/runs/48623812345) は `success`（実行コミット `c932e93`）。
+  - 同期予定は articles 157、products 425、categories 22。kill-switch は `enabled=false` で通過し、`--dry-run` と auto-pull のスキップを実行ログで確認。実行出力に「未設定。スキップ」や同期エラーなし（該当文言はBash判定コードの表示のみ）。
+  - 同期状態はActionsキャッシュにヒットせず、dry-runのためキャッシュ保存・バックアップアップロードはスキップ。警告はNode.js 20向けの一部ActionsがNode.js 24で実行されたことと、npm依存 `node-domexception` の非推奨。実同期やMacの `data/*.json` の編集は行っていない。
+
 - 2026-12-11（Codex、JST）Macの指定作業コピーで、Muse提供の修正版を取得し、`.github/workflows/db-sync.yml` を取得ファイルとバイト単位で一致する内容に置き換えた。ワークフロー修正コミットは `60db999de0981f397680ee55393d0faf04f056a1`。
   - 壊れた `inputs.scope}}`・`inputs.dry_run}}` の参照は各0件。空白を含む正しい参照はそれぞれ2件・3件で、引用符に `]` が直結する箇所は0件。3つのBash条件式を含むステップを、実際のnpmを呼ばずに4通り検証し、`articles-only` と `dry_run` の指定が対応する引数に変換されることを確認した。ワークフロー起動、`db:sync`、`data/*.json` 編集は行っていない。
 
