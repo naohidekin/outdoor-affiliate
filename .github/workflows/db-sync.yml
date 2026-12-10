@@ -1,0 +1,126 @@
+# db-sync.yml — Camp Gear Lab 記事反映（data/*.json → Supabase）の GitHub Actions 化
+#
+# 使い方: GitHub の Actions タブ → 「db-sync」→ Run workflow
+# - scope: all（全件）/ articles-only（記事のみ）
+# - dry_run: true で同期予定件数の確認だけ（本番は変わらない）
+#
+# 必要な Secrets（Settings → Secrets and variables → Actions）:
+# SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY / REVALIDATE_SECRET
+
+name: db-sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "同期対象"
+        type: choice
+        options:
+          - all
+          - articles-only
+        default: all
+        required: true
+      dry_run:
+        description: "ドライラン（同期予定件数の確認のみ・本番無変更）"
+        type: boolean
+        default: false
+        required: true
+
+concurrency:
+  group: db-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Sync data/*.json to Supabase
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Kill-switch guard
+        run: |
+          node -e '
+          const fs = require("fs");
+          try {
+          const ks = JSON.parse(fs.readFileSync("data/kill-switch.json", "utf-8"));
+          if (ks.enabled === true) {
+          console.error("kill-switch enabled:true のため同期を中止します。理由: " + (ks.reason || "未記載"));
+          process.exit(1);
+          }
+          console.log("kill-switch: enabled=false（同期可）");
+          } catch (e) {
+          console.log("kill-switch を読めませんでした（" + e.message + "）。ガードをスキップして続行します。");
+          }
+          '
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Restore sync state
+        uses: actions/cache/restore@v4
+        with:
+          path: data/_sync-state.json
+          key: db-sync-state-${{ github.run_id}}
+          restore-keys: |
+            db-sync-state-
+
+      - name: Run db:sync
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL}}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY}}
+          REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET}}
+        run: |
+          set -o pipefail
+          ARGS=""
+          if [ "${{ inputs.scope}}" = "articles-only"]; then ARGS="$ARGS --articles-only"; fi
+          if [ "${{ inputs.dry_run}}" = "true"]; then ARGS="$ARGS --dry-run"; fi
+          echo "実行: npm run db:sync --$ARGS"
+          npm run db:sync -- $ARGS 2>&1 | tee sync.log
+          if grep -q "未設定。スキップ" sync.log; then
+          echo "::error::SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY が未設定のため同期されていません。Secrets を確認してください。"
+          exit 1
+          fi
+          if [ "${{ inputs.dry_run}}"!= "true"]; then
+          grep "ISR再検証" sync.log || echo "::warning::ISR再検証のログがありません（REVALIDATE_SECRET 未設定の可能性があります。反映は ISR 期限切れ待ちになります）"
+          fi
+
+      - name: Save sync state
+        if: success() && inputs.dry_run == false && hashFiles('data/_sync-state.json')!= ''
+        uses: actions/cache/save@v4
+        with:
+          path: data/_sync-state.json
+          key: db-sync-state-${{ github.run_id}}
+
+      - name: Upload sync state backup
+        if: success() && inputs.dry_run == false && hashFiles('data/_sync-state.json')!= ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: sync-state-${{ github.run_id}}
+          path: data/_sync-state.json
+          retention-days: 90
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+          echo "## db:sync 実行結果"
+          echo ""
+          echo "- scope: ${{ inputs.scope}}"
+          echo "- dry_run: ${{ inputs.dry_run}}"
+          echo "- ref: ${{ github.ref}} / commit: ${{ github.sha}}"
+          echo ""
+          echo '```'
+          grep -E "同期完了|同期予定|ISR再検証|エラー" sync.log || echo "（該当ログなし）"
+          echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
