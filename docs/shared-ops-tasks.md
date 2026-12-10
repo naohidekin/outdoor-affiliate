@@ -171,6 +171,10 @@
 
 ## 作業ログ
 
+- 2026-12-11（Codex、JST）Macの指定作業コピーでGitHub CLIの認証を確認し、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`REVALIDATE_SECRET` をリポジトリのActions Secretsに登録。GitHub上で3件の名前を照合した。手動起動の `.github/workflows/db-sync.yml` をオーナー提示の内容で追加した（ワークフローコミット `0125c2fe1d9fc2be0fc67ec2179d259dac817117`）。
+  - YAMLの構造はローカルで確認した。提示内容のままではBashの条件式3箇所に空白不足があり、`scope: articles-only` と `dry_run: true` を選んでも対応フラグが付かないことを、同期コマンドを含まない検証で確認した。**修正前はドライラン設定でも本番に書き込むため、起動しないこと。** 初回はActionsキャッシュに同期状態がなければMacの同期状態を引き継がない。
+  - MacのNode.jsは `v22.22.2`。`data/_sync-state.json` は存在し、ファイルの最終更新は2026-12-10 07:54:11.927 JST（`lastSyncAt` は07:54:11.924 JST）。保存されたID件数は articles 152、products 152、categories 12。直近の管理画面からの記事・商品の削除は作業ログとGit履歴に確認できる記録がなく、管理画面の削除処理にも操作履歴の保存がないため有無は未確認。ワークフロー起動、`db:sync` 実行、`data/*.json` 編集は行っていない。
+
 - 2026-12-11（Muse）: オーナー指示 — ギア男のX投稿時刻を現行の23時前後から **20:00〜21:00（JST）** へ前倒ししてほしい。理由：夜遅すぎるため。Threads側は Muse 側ジョブで 20:00〜21:00 への変更済み（2026-12-11）。Xの投稿時刻はCodex側パイプライン（Buffer）の管理下のため、そちらの予約・実行時刻の変更をお願いします。変更したら作業ログに記録してください。
 
 - 2026-12-10（Codex、JST）オーナーがGitHubの収録件数と下書き状態を照合して移行完了を確認し、`db:sync` を解禁。移行後の最初の作業として、`winter-sleeping-bag-ranking` のMarkdown本文の画像行とクレジット行のみを差し替え、`aa038275c668ab4b00a01e531cf40d0d0d6b8b5c` を `main` に push した。
