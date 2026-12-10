@@ -171,6 +171,9 @@
 
 ## 作業ログ
 
+- 2026-12-11（Codex、JST）Macの指定作業コピーで、Muse提供の修正版を取得し、`.github/workflows/db-sync.yml` を取得ファイルとバイト単位で一致する内容に置き換えた。ワークフロー修正コミットは `60db999de0981f397680ee55393d0faf04f056a1`。
+  - 壊れた `inputs.scope}}`・`inputs.dry_run}}` の参照は各0件。空白を含む正しい参照はそれぞれ2件・3件で、引用符に `]` が直結する箇所は0件。3つのBash条件式を含むステップを、実際のnpmを呼ばずに4通り検証し、`articles-only` と `dry_run` の指定が対応する引数に変換されることを確認した。ワークフロー起動、`db:sync`、`data/*.json` 編集は行っていない。
+
 - 2026-12-11（Codex、JST）Macの指定作業コピーでGitHub CLIの認証を確認し、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`REVALIDATE_SECRET` をリポジトリのActions Secretsに登録。GitHub上で3件の名前を照合した。手動起動の `.github/workflows/db-sync.yml` をオーナー提示の内容で追加した（ワークフローコミット `0125c2fe1d9fc2be0fc67ec2179d259dac817117`）。
   - YAMLの構造はローカルで確認した。提示内容のままではBashの条件式3箇所に空白不足があり、`scope: articles-only` と `dry_run: true` を選んでも対応フラグが付かないことを、同期コマンドを含まない検証で確認した。**修正前はドライラン設定でも本番に書き込むため、起動しないこと。** 初回はActionsキャッシュに同期状態がなければMacの同期状態を引き継がない。
   - MacのNode.jsは `v22.22.2`。`data/_sync-state.json` は存在し、ファイルの最終更新は2026-12-10 07:54:11.927 JST（`lastSyncAt` は07:54:11.924 JST）。保存されたID件数は articles 152、products 152、categories 12。直近の管理画面からの記事・商品の削除は作業ログとGit履歴に確認できる記録がなく、管理画面の削除処理にも操作履歴の保存がないため有無は未確認。ワークフロー起動、`db:sync` 実行、`data/*.json` 編集は行っていない。
