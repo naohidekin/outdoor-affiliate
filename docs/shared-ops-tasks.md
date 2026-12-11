@@ -171,6 +171,11 @@
 
 ## 作業ログ
 
+- 2026-12-11 11:13〜11:15 JST（Codex）オーナー承認済みの新規記事3件をMacの指定作業コピーで `data/articles.json` に追加し、記事157→160（公開158・下書き1・アーカイブ1）を確認。slug重複なし、既存157件に差分なし。[記事データコミット 08a591f0947e74c9b0f8e646403acf4faca17b8a](https://github.com/naohidekin/outdoor-affiliate/commit/08a591f0947e74c9b0f8e646403acf4faca17b8a) を `main` に反映した。
+  - [GitHub Actions Run 48696411438](https://github.com/naohidekin/outdoor-affiliate/actions/runs/48696411438) を `scope=articles-only`、`dry_run=false` で1回起動し `success`。記事160件同期完了、ISR再検証HTTP 200。初回は同期状態キャッシュの復元0件。新規キャッシュ `db-sync-state-48696411438` とバックアップアーティファクト `sync-state-48696411438` の保存をGitHub側で確認。Node.js 20向けActionsとnpm依存の非推奨警告あり。
+  - [ふるさと納税](https://camp-gear-lab.com/articles/furusato-nozei-camp-gear)、[冬キャンプのポータブル電源](https://camp-gear-lab.com/articles/winter-camp-portable-power-guide)、[グランピング](https://camp-gear-lab.com/articles/glamping-guide-beginner) の公開URLがすべてHTTP 200で、各タイトルがH1に一致。3本ともOGPフォールバック画像（1200×630 PNG）が取得できた。[記事一覧](https://camp-gear-lab.com/articles) は本番デプロイ後に3件のカードとタイトルを確認。電源記事は本文と一覧で商品画像が表示され、他の2本は本文に未設定画像の枠が出ず、一覧でカテゴリのアイコンが表示された。
+  - Macローカルの `db:sync` と `data/articles.json` 以外のデータファイルの編集は行っていない。
+
 - 2026-12-11 04:04〜04:06 JST（Codex）Macの指定作業コピーから `db-sync` を `scope=all`、`dry_run=true` で手動起動した。[Run 48623812345](https://github.com/naohidekin/outdoor-affiliate/actions/runs/48623812345) は `success`（実行コミット `c932e93`）。
   - 同期予定は articles 157、products 425、categories 22。kill-switch は `enabled=false` で通過し、`--dry-run` と auto-pull のスキップを実行ログで確認。実行出力に「未設定。スキップ」や同期エラーなし（該当文言はBash判定コードの表示のみ）。
   - 同期状態はActionsキャッシュにヒットせず、dry-runのためキャッシュ保存・バックアップアップロードはスキップ。警告はNode.js 20向けの一部ActionsがNode.js 24で実行されたことと、npm依存 `node-domexception` の非推奨。実同期やMacの `data/*.json` の編集は行っていない。
