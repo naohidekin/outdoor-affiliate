@@ -171,6 +171,9 @@
 
 ## 作業ログ
 
+- 2026-12-11（Codex、JST）MuseのBuffer公式API照合リストを、12/10 00:00台の自動報告で「公開結果不明」だった37件と突き合わせた。Buffer投稿ID・ブランド・日時・本文冒頭で37件すべて一致したため、既存の判定条件はそのまま、結果台帳を「Buffer送信済み（status=sent、Xの独立確認は未実施）」に更新し、照合根拠と旧観測の履歴を保存した。ギア男1件、こどもケアラボ13件を含む。依頼37件の未一致、11/1より前の対象はともに0件。
+  - 更新直前に現在の不明件は40件。依頼時点の37件を反映後、22:20 JSTの本番ワーカーの自動集計で「公開結果不明」3件、Buffer失敗0件を確認した。残る3件は集計後の追加分（照合リストに一致2件、未収録1件）。この値が次回通知の基になる。既存予約、再投稿・再キュー、承認フロー、投稿スケジュールは操作していない。
+
 - 2026-12-11 11:13〜11:15 JST（Codex）オーナー承認済みの新規記事3件をMacの指定作業コピーで `data/articles.json` に追加し、記事157→160（公開158・下書き1・アーカイブ1）を確認。slug重複なし、既存157件に差分なし。[記事データコミット 08a591f0947e74c9b0f8e646403acf4faca17b8a](https://github.com/naohidekin/outdoor-affiliate/commit/08a591f0947e74c9b0f8e646403acf4faca17b8a) を `main` に反映した。
   - [GitHub Actions Run 48696411438](https://github.com/naohidekin/outdoor-affiliate/actions/runs/48696411438) を `scope=articles-only`、`dry_run=false` で1回起動し `success`。記事160件同期完了、ISR再検証HTTP 200。初回は同期状態キャッシュの復元0件。新規キャッシュ `db-sync-state-48696411438` とバックアップアーティファクト `sync-state-48696411438` の保存をGitHub側で確認。Node.js 20向けActionsとnpm依存の非推奨警告あり。
   - [ふるさと納税](https://camp-gear-lab.com/articles/furusato-nozei-camp-gear)、[冬キャンプのポータブル電源](https://camp-gear-lab.com/articles/winter-camp-portable-power-guide)、[グランピング](https://camp-gear-lab.com/articles/glamping-guide-beginner) の公開URLがすべてHTTP 200で、各タイトルがH1に一致。3本ともOGPフォールバック画像（1200×630 PNG）が取得できた。[記事一覧](https://camp-gear-lab.com/articles) は本番デプロイ後に3件のカードとタイトルを確認。電源記事は本文と一覧で商品画像が表示され、他の2本は本文に未設定画像の枠が出ず、一覧でカテゴリのアイコンが表示された。
