@@ -11,6 +11,10 @@ export async function revalidateArticlePages(
   revalidatePath(`/articles/${slug}`);
   revalidatePath("/"); // トップの新着・記事一覧
   revalidateTag("published-sitemap", { expire: 0 });
+  // db.ts の unstable_cache（記事一覧・商品リンク一覧）も同時に失効させる。
+  // これが無いとページだけ再生成され、一覧データが最大6時間古いままになる
+  revalidateTag("published-articles-list", { expire: 0 });
+  revalidateTag("tracking-products", { expire: 0 });
   revalidatePath("/sitemap.xml");
   revalidatePath("/feed"); // RSS
   if (categoryId) {
@@ -30,4 +34,7 @@ export function revalidateAllArticlePages(): void {
   revalidatePath("/articles/[slug]", "page");
   revalidatePath("/category/[slug]", "page");
   revalidatePath("/");
+  // db.ts の unstable_cache も失効させる（全件再検証時は一覧も作り直す）
+  revalidateTag("published-articles-list", { expire: 0 });
+  revalidateTag("tracking-products", { expire: 0 });
 }
