@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { cache } from "react";
+import { unstable_cache } from "next/cache";
 import { getSupabase, isSupabaseConfigured } from "./supabase";
 import { Category, Product, Article } from "./types";
 import type { TrackingProduct } from "./affiliateProduct";
@@ -221,14 +222,27 @@ export async function getProducts(): Promise<Product[]> {
 }
 
 // Only the link catalogue is needed for inline attribution; keep descriptions/images out of the query.
-export const getTrackingProducts = cache(async (): Promise<TrackingProduct[]> => {
+// unstable_cache でリクエストをまたいで共有する（Supabase Egress削減）。
+// 商品の価格・リンク変更は sync 後の再検証（revalidateTag "tracking-products"）で
+// 即時失効し、それ以外は ISR と同じ6時間で期限切れになる。
+// 注意: Next.js 16 では unstable_cache は非推奨（後継は Cache Components の
+// 'use cache'）だが、cacheComponents 未有効の本プロジェクトでは引き続き動作する。
+// 有効化する際はこの2箇所を 'use cache' + cacheTag/cacheLife へ移行すること。
+async function fetchTrackingProducts(): Promise<TrackingProduct[]> {
   if (!isSupabaseConfigured()) return readLocalJson<Product>("products.json");
   const { data, error } = await getSupabase().from("products")
     .select("id, name, affiliate_url, amazon_url, yahoo_url");
   if (error) throw error;
   return (data || []).map((row) => ({ id: row.id, name: row.name,
     affiliateUrl: row.affiliate_url || "", amazonUrl: row.amazon_url || "", yahooUrl: row.yahoo_url || "" }));
-});
+}
+
+export const getTrackingProducts = cache(
+  unstable_cache(fetchTrackingProducts, ["tracking-products"], {
+    revalidate: 21600, // 6時間（ページISRと同周期）
+    tags: ["tracking-products"],
+  })
+);
 
 export async function getProductById(
   id: string
@@ -325,7 +339,11 @@ export async function getPublishedArticles(): Promise<Article[]> {
 }
 
 // 一覧表示・sitemap・feed・llms 用。本文を含まない軽量版。
-export async function getPublishedArticlesList(): Promise<Article[]> {
+// unstable_cache でリクエストをまたいで共有する（Supabase Egress削減）。
+// 記事の公開・更新は sync / 管理画面後の再検証
+// （revalidateTag "published-articles-list"）で即時失効し、
+// それ以外は ISR と同じ6時間で期限切れになる。
+async function fetchPublishedArticlesList(): Promise<Article[]> {
   if (!isSupabaseConfigured()) {
     return readLocalJson<Article>("articles.json").filter(
       (a) => a.status === "published"
@@ -339,6 +357,13 @@ export async function getPublishedArticlesList(): Promise<Article[]> {
   if (error) throw error;
   return (data || []).map(toArticleListItem);
 }
+
+export const getPublishedArticlesList = cache(
+  unstable_cache(fetchPublishedArticlesList, ["published-articles-list"], {
+    revalidate: 21600, // 6時間（ページISRと同周期）
+    tags: ["published-articles-list"],
+  })
+);
 
 // sitemap 用（下書き含む全記事の軽量メタ。sitemapは公開のみ使うが将来用に全件）
 export async function getArticlesList(): Promise<Article[]> {
