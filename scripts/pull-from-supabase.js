@@ -14,6 +14,7 @@
  * 使い方:
  *   node scripts/pull-from-supabase.js                # 全エンティティ
  *   node scripts/pull-from-supabase.js --dry-run      # 差分のみ表示
+ *   node scripts/pull-from-supabase.js --full         # 同一時刻の差異も含め遠隔優先で照合
  */
 
 import { createClient } from "@supabase/supabase-js";
@@ -21,6 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { loadEnv, readJson } from "../src/lib/x-agent-utils.mjs";
 import { stableDataFileString } from "../src/lib/stable-json.mjs";
+import { mergeWithLocal, pullDetailIds } from "./pull-merge.mjs";
 
 loadEnv();
 
@@ -34,6 +36,8 @@ if (!supabaseUrl || !supabaseKey) {
 
 const supabase = createClient(supabaseUrl, supabaseKey);
 const dryRun = process.argv.includes("--dry-run");
+// 管理画面の直接変更を保護するため、CIの従来のpullは維持する。
+const fullPull = process.env.GITHUB_ACTIONS === "true" || process.argv.includes("--full");
 const DATA_DIR = path.join(process.cwd(), "data");
 
 // ─── snake_case → camelCase マッパー ─────────────────
@@ -98,10 +102,40 @@ function rowToProduct(row) {
 
 // ─── 取得 ────────────────────────────────────────────
 
-async function fetchAll(table) {
-  const { data, error } = await supabase.from(table).select("*");
-  if (error) throw error;
-  return data || [];
+async function fetchAll(table, columns) {
+  const rows = [];
+  let cursor;
+  for (;;) {
+    let query = supabase.from(table).select(columns).order("id").limit(500);
+    if (cursor !== undefined) query = query.gt("id", cursor);
+    const { data, error } = await query;
+    if (error) throw error;
+    if (!data?.length) return rows;
+    rows.push(...data);
+    cursor = data.at(-1).id;
+  }
+}
+
+async function fetchVersioned(table, local, toLocal) {
+  if (fullPull) return (await fetchAll(table, "*")).map(toLocal);
+
+  const index = await fetchAll(table, "id,updated_at");
+  const ids = pullDetailIds(index, local);
+  const details = new Map();
+  const BATCH_SIZE = 50;
+  for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+    const batch = ids.slice(i, i + BATCH_SIZE);
+    const { data, error } = await supabase.from(table).select("*").in("id", batch);
+    if (error) throw error;
+    for (const row of data ?? []) details.set(row.id, toLocal(row));
+  }
+  if (ids.some(id => !details.has(id))) {
+    throw new Error(`${table}: ID一覧と詳細の取得結果が一致しません。DB変更を確認して再試行してください`);
+  }
+
+  const byId = new Map(local.filter(item => item?.id).map(item => [item.id, item]));
+  console.log(`[pull] ${table}: 更新時刻とID ${index.length}件／詳細 ${ids.length}件`);
+  return index.map(row => details.get(row.id) ?? { ...byId.get(row.id), updatedAt: row.updated_at });
 }
 
 // ─── 書き出し ────────────────────────────────────────
@@ -132,70 +166,21 @@ function readLocal(filename) {
   }
 }
 
-/**
- * Supabase版とローカル版をマージする。原則はSupabase優先（管理画面の
- * 編集・削除を正とする）だが、以下の2種類のローカル変更は保持する:
- *
- * 1. push待ちの新規アイテム — _sync-state.json に記録がなく、DBにも
- *    存在しないID。週次パイプラインが商品をローカルJSONに追加した直後に
- *    異常終了すると、従来の全上書きpullで消失する事故があった
- *    （2026-06-11: insect-repellent-010〜012 等9商品が消失）。
- * 2. push待ちのローカル更新 — 両方に存在するIDで、ローカルの updatedAt
- *    がリモートより新しい行。git経由で取り込んだ記事リライト・ステータス
- *    変更・URL修正などが該当する。従来は pull→push の順序のため、
- *    push前のauto-pullで旧版に巻き戻り、変更が永久に失われていた。
- *
- * updatedAt がどちらか欠けている／パース不能な場合はリモートを採用する
- * （安全側 = 管理画面優先）。DB側で削除された同期済みIDは従来どおり消える。
- */
-function mergeWithLocal(remote, local, syncedIds) {
-  const localById = new Map(
-    local.filter((i) => i && i.id).map((i) => [i.id, i])
-  );
-  const synced = new Set(syncedIds || []);
-  let keptModified = 0;
-
-  const merged = remote.map((r) => {
-    const l = localById.get(r.id);
-    if (!l) return r;
-    const lt = Date.parse(l.updatedAt ?? "");
-    const rt = Date.parse(r.updatedAt ?? "");
-    if (Number.isFinite(lt) && Number.isFinite(rt) && lt > rt) {
-      keptModified++;
-      return l; // ローカルの方が新しい → push待ち更新として保持
-    }
-    return r;
-  });
-
-  const remoteIds = new Set(remote.map((r) => r.id));
-  const pendingNew = local.filter(
-    (item) => item && item.id && !remoteIds.has(item.id) && !synced.has(item.id)
-  );
-  return {
-    merged: [...merged, ...pendingNew],
-    kept: pendingNew.length + keptModified,
-  };
-}
-
 // ─── メイン ─────────────────────────────────────────
 
 async function main() {
   console.log(`[pull] 開始 ${dryRun ? "(DRY RUN)" : ""}`);
 
-  const [catsRaw, prodsRaw, artsRaw] = await Promise.all([
-    fetchAll("categories"),
-    fetchAll("products"),
-    fetchAll("articles"),
-  ]);
-
-  const remoteCats = catsRaw.map(rowToCategory).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  const remoteProds = prodsRaw.map(rowToProduct);
-  const remoteArts = artsRaw.map(rowToArticle);
-
-  // ローカルの push待ち変更（新規・更新）は消さずに残す
   const localCats = readLocal("categories.json");
   const localProds = readLocal("products.json");
   const localArts = readLocal("articles.json");
+  // Categories have no updated_at; these are the only fields the mapper uses.
+  const [catsRaw, remoteProds, remoteArts] = await Promise.all([
+    fetchAll("categories", "id,name,slug,description,sort_order"),
+    fetchVersioned("products", localProds, rowToProduct),
+    fetchVersioned("articles", localArts, rowToArticle),
+  ]);
+  const remoteCats = catsRaw.map(rowToCategory).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const syncState = readJson("_sync-state.json") || {};
   if (!syncState.lastSyncAt) {
     console.warn(
