@@ -6,6 +6,8 @@ function revalidateSharedPages(seedOnly = false): void {
   revalidatePath("/sitemap.xml");
   revalidatePath("/feed");
   revalidateTag("published-sitemap", { expire: 0 });
+  // The shared caches from db.ts must expire once per regular request.
+  // A seed has no known row changes, so it only refreshes the shared entry paths.
   if (!seedOnly) {
     revalidateTag("published-articles-list", { expire: 0 });
     revalidateTag("tracking-products", { expire: 0 });
