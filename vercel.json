@@ -1,0 +1,7 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "egress-import-two-articles": false
+    }
+  }
+}
