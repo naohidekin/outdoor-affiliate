@@ -1,7 +1,8 @@
 {
   "git": {
     "deploymentEnabled": {
-      "egress-import-two-articles": false
+      "egress-import-two-articles": false,
+      "egress-sync-reduction": false
     }
   }
 }
