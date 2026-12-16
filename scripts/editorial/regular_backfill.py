@@ -15,15 +15,16 @@ def regular(job):
 
 def pending(job):
     publication = job.get('publication')
-    return (job.get('kind') != 'article_revision' and job.get('stage') != 'rejected'
+    return ((regular(job) or job.get('kind') == 'supplemental_article'
+             or 'weeklyRevision' in job) and job.get('stage') != 'rejected'
             and not (isinstance(publication, dict) and publication.get('verified') is True))
 
 
-def _themes(value):
-    if (not isinstance(value, list) or len(value) != 3
+def _themes(value, *, partial=False):
+    if (not isinstance(value, list) or len(value) > 3 or (not partial and len(value) != 3)
             or any(not isinstance(theme, dict) or not isinstance(theme.get('slug'), str)
                    or not theme['slug'].strip() for theme in value)
-            or len({theme['slug'] for theme in value}) != 3):
+            or len({theme['slug'] for theme in value}) != len(value)):
         raise ValueError(RECONCILE)
     return value
 
@@ -40,6 +41,18 @@ def load_selection(root, period):
         if attempt.get('period', period) != period:
             raise ValueError(RECONCILE)
         if 'themes' in attempt:
+            if attempt.get('weeklyMix') == 1:
+                themes = _themes(attempt['themes'], partial=True)
+                receipt = json.loads((root / 'period-receipts' / (period + '.json')).read_text())
+                if (not isinstance(receipt, dict) or attempt.get('period') != period
+                        or attempt.get('selection') != 'selected'
+                        or receipt.get('period') != period or receipt.get('status') != 'selected'
+                        or receipt.get('selectedSlugs') != [t['slug'] for t in themes]
+                        or any(row.get('eligibleCount') != len(themes)
+                               or row.get('unfilled') != 3 - len(themes)
+                               for row in (attempt, receipt))):
+                    raise ValueError(RECONCILE)
+                return themes
             return _themes(attempt['themes'])
         # Older mixed research saved proposals and a separate exact selection.
         # Rebind its saved public sources; never rerank or fetch new evidence.
@@ -62,7 +75,10 @@ def load_selection(root, period):
 
 def backfill(ledger, period, themes, now, *, catalog_corrections=None):
     """Pin the pool and create/consume slots in one authoritative transaction."""
-    themes = copy.deepcopy(_themes(themes))
+    if isinstance(themes, list) and len(themes) < 3:
+        if not themes or load_selection(ledger.root, period) != themes:
+            raise ValueError(RECONCILE)
+    themes = copy.deepcopy(_themes(themes, partial=True))
     if ledger.production_schedule.period_key(now) != period:
         raise ValueError('production not due')
     key = 'regular_selection:v1:' + period

@@ -560,9 +560,10 @@ class Ledger:
     def _put(self, db, job, kind):
         from supplemental_reselection import assert_not_held
         assert_not_held(self.root, db, job['id'])
-        if job.get('kind') != 'article_revision' and not job['publication'] and job['stage'] != 'rejected':
+        from regular_backfill import pending
+        if pending(job) and not job.get('publication'):
             others = [json.loads(row[0]) for row in db.execute('SELECT data FROM jobs WHERE id!=?', (job['id'],))]
-            require(sum(other.get('kind') != 'article_revision' and not other['publication'] and other['stage'] != 'rejected' for other in others) < 3, 'pending cap reached')
+            require(sum(pending(other) for other in others) < 3, 'pending cap reached')
         job['updated_at'] = timestamp().isoformat()
         db.execute('INSERT OR REPLACE INTO jobs VALUES (?,?)', (job['id'], canonical(job)))
         self._event(db, job['id'], kind, job)
@@ -1686,7 +1687,13 @@ class Ledger:
             job['astraReview'] = dict(json.loads(canonical(review)), recordedAt=timestamp().isoformat())
             return self._put(db, job, 'astra_review')
 
-    def create_request(self, id, kind='article', now=None):
+    def approval_delivery(self, id, kind, now=None):
+        from approval_delivery import plan_approval_delivery
+        require(kind in ('article', 'social'), 'unknown request kind')
+        with sqlite3.connect(self.db_path) as db:
+            return plan_approval_delivery(db, self._get(db, id), kind, timestamp(now))
+
+    def create_request(self, id, kind='article', now=None, *, limit_renewal=False):
         now = timestamp(now)
         require(kind in ('article', 'social'), 'unknown request kind')
         with self._tx() as db:
@@ -1703,9 +1710,18 @@ class Ledger:
                 revision = fingerprint(job['social']['proposal'])
                 require(revision == job['social']['revision'], 'social changed')
                 valid_review(job['social']['review'], revision, job['social'].get('proposal'))
+            renewal = {}
+            if limit_renewal:
+                from approval_delivery import plan_approval_delivery
+                status, prior = plan_approval_delivery(db, job, kind, now)
+                if status == 'created':
+                    return prior
+                require(status in ('initial', 'resend'), status)
+                renewal = prior if status == 'resend' else {}
             request_id, nonce = 'camp-' + secrets.token_hex(12), secrets.token_hex(16)
             payload = dict(request_id=request_id, article_id=id, manifest_hash=revision, nonce=nonce)
             request = dict(payload, kind=kind, payload=payload, status='created', expires_at=(now + timedelta(days=7)).isoformat())
+            request.update(renewal)
             self._invalidate(db, id, kind)
             db.execute('INSERT INTO requests VALUES (?,?,?,?)', (request_id, id, kind, canonical(request)))
             self._event(db, id, 'request', request, now)

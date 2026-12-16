@@ -1126,7 +1126,7 @@ def amenity_layout_nomination(signals, catalog_ids, category_ids):
 
 
 def select_proposals(proposals, *, signals, existing, queued, feed, limit=3,
-                     classify_topic=None, preferred_slugs=()):
+                     classify_topic=None, preferred_slugs=(), allow_partial=False):
     """Deterministic relevant-need and full-index overlap gate."""
     if classify_topic is None:
         try:
@@ -1231,7 +1231,7 @@ def select_proposals(proposals, *, signals, existing, queued, feed, limit=3,
     for _, _, record in eligible:
         record.update(status="rejected", reason="period_selection_limit")
     selected = [item["proposal"] for item in decisions if item["status"] == "selected"]
-    if len(selected) < min(limit, 3):
+    if not allow_partial and len(selected) < min(limit, 3):
         for record in decisions:
             if record["status"] == "selected":
                 record.update(status="hold", reason="insufficient_qualified_period_pool")
@@ -1239,7 +1239,8 @@ def select_proposals(proposals, *, signals, existing, queued, feed, limit=3,
                 "eligibleCount": len(selected), "unfilled": min(limit, 3) - len(selected),
                 "holdReason": "insufficient_qualified_period_pool"}
     return {"selected": selected, "decisions": decisions,
-            "status": "selected", "eligibleCount": len(selected), "unfilled": 0,
+            "status": "selected", "eligibleCount": len(selected),
+            "unfilled": min(limit, 3) - len(selected),
             "holdReason": None}
 
 

@@ -317,6 +317,10 @@ class Reporter:
                 if kind == 'weekly':
                     from editorial_learning import (load_editorial_learnings, read_weekly_decision,
                                                     weekly_options, weekly_report_section)
+                    from weekly_mix import summary as production_summary
+                    text += '\n\n' + production_summary(self.root, jobs or [], now)
+                    from approval_delivery import weekly_expired_approval_section
+                    text += weekly_expired_approval_section(self.root, jobs, now)
                     observations = load_editorial_learnings(self.root, weekly_period=period)
                     text += '\n\n【週次レビュー】\n' + weekly_report_section(
                         weekly_options(observations), read_weekly_decision(self.root, now, include_hold=True))

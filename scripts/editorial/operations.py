@@ -64,6 +64,14 @@ class _ReadOnlyLedger:
     def list_jobs(self):
         return _rows(self.db_path)
 
+    def approval_delivery(self, job_id, kind, now):
+        from approval_delivery import plan_approval_delivery
+        with sqlite3.connect(self.db_path.resolve().as_uri() + '?mode=ro', uri=True) as db:
+            row = db.execute('SELECT data FROM jobs WHERE id=?', (job_id,)).fetchone()
+            if row is None:
+                raise ValueError('job_not_found')
+            return plan_approval_delivery(db, json.loads(row[0]), kind, now)
+
 
 class _ReadOnlyRuntime:
     def __init__(self, root, config):

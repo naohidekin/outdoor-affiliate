@@ -143,7 +143,7 @@ class CandidateIsolationRuntimeTests(unittest.TestCase):
         self.assertTrue(all(j['stage'] == 'review' and j['approval'] is None for j in self.f.rt.ledger.list_jobs()))
         self.assertEqual(4, len(json.loads(self.artifacts[0]['content'])['proposals']))
 
-    def test_seven_rejected_two_without_own_evidence_hold_with_zero_eligibility(self):
+    def test_seven_rejected_two_without_own_evidence_leave_three_unfilled_slots(self):
         good = copy.deepcopy(self.f.proposals[:2])
         for p in good:
             p['sourceIds'] = p['sourceIds'][1:]  # No own GSC/GA4 evidence; never invent it.
@@ -151,8 +151,9 @@ class CandidateIsolationRuntimeTests(unittest.TestCase):
         self.f.context['existingArticles'] = [{'id': 'known-article'}]
         self.set_response(bad + good)
         result = self.f.produce()
-        self.assertEqual('blocked', result['status'])
+        self.assertEqual('completed', result['status'])
         self.assertEqual(0, result['eligibleCount'])
+        self.assertEqual(3, result['unfilled'])
         receipt = json.loads((self.f.root / 'period-receipts' / (fixtures.recovery.PERIOD + '.json')).read_text())
         self.assertEqual(9, receipt['rawProposalCount'])
         self.assertEqual(7, len(receipt['contractRejections']))

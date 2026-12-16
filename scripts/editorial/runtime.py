@@ -770,7 +770,7 @@ class Runtime:
                             'safety thresholds and product recommendations outside this nonproduct scope. '
                             'The winter sleeping-bag guide is a separate existing-article revision. '
                             'Keep new proposals distinct from the existing cot-versus-mat and cold-weather guides. '
-                            'The regular pool needs three qualified new articles. Seek additional distinct new candidates '
+                            'Return up to three qualified new articles; fewer are valid. Seek additional distinct new candidates '
                             'with relevant own-site demand and adequate primary evidence within the same response. '
                             'An existing update or hold does not fill a new-article slot. For each proposal, decide '
                             'the route before writing the rationale: new means overlapArticleIds=[], existing_update '
@@ -826,7 +826,8 @@ class Runtime:
                     selection = select_proposals(
                         proposals, signals=research_context['editorialSignals'],
                         existing=existing_index, queued=context['queuedThemes'],
-                        feed=feed, limit=3, preferred_slugs=preferred_slugs)
+                        feed=feed, limit=3, preferred_slugs=preferred_slugs,
+                        allow_partial=not research_repair)
                     themes = [bind_nonproduct_theme(theme, feed) for theme in selection['selected']]
                     genre_coverage = {}
                     qualified_reasons = {'deterministic_priority_with_soft_variety',
@@ -871,7 +872,7 @@ class Runtime:
                             'publication': 'prohibited', 'proposals': updates})
                     atomic(research_attempt, {
                         'status': ('selection_hold' if selection['status'] == 'hold' else 'generated'),
-                        'period': week, 'themes': themes,
+                        'period': week, 'themes': themes, 'weeklyMix': 1,
                         'proposals': proposals, 'selection': selection['status'],
                         'holdReason': selection['holdReason'],
                         'eligibleCount': selection['eligibleCount'],
@@ -951,7 +952,7 @@ class Runtime:
                 return {'status': 'blocked', 'reason': selection['holdReason'], 'articles': [],
                         'eligibleCount': selection['eligibleCount'], 'unfilled': selection['unfilled']}
             saved_themes = themes
-        if saved_themes is not None:
+        if saved_themes:
             backfill(self.ledger, week, saved_themes, now)
         results = []
         with self.ledger._tx() as db:
@@ -980,6 +981,8 @@ class Runtime:
                 results.append({'id': job['id'], 'status': 'blocked', 'reason': reason(error)})
             finally:
                 self._save_usage()
+        if saved_themes == []:
+            return {'status': 'completed', 'articles': results, 'eligibleCount': 0, 'unfilled': 3}
         return {'status': 'completed', 'articles': results}
 
     def _supplemental_manifest(self):
@@ -1193,7 +1196,7 @@ class Runtime:
         return copy.deepcopy(proofs)
 
     def _make_article(self, job, context, *, prepared_revision_source=None,
-                      recover_isuka_draft=False):
+                      recover_isuka_draft=False, weekly_period=None):
         self._require_running()
         self.ledger.assert_not_owner_held(job['id'])
         context = self._wise_context(context)
@@ -1333,9 +1336,16 @@ class Runtime:
             from isuka_draft_recovery import cached_draft, correct
             bundle = correct(cached_draft(self, job, draft_inputs))
         else:
+            from weekly_mix import reserve, record_draft
+            if weekly_period is not None:
+                if gathered.get('blocked') or not gathered.get('products'):
+                    raise ValueError('weekly_revision_products_unverified')
+                reserve(self.ledger, job, weekly_period, self.clock())
             bundle = self._run_model_stage(job, 'draft', draft_inputs,
                 lambda: self.models.draft(job['theme'], gathered),
                 self._model_routes()['draft']['requested'])
+            if weekly_period or job.get('weeklyRevision') or job.get('regularSelection'):
+                record_draft(self.ledger, job, weekly_period or job.get('weeklyRevision') or job['week'])
         if MATERIALS_GUIDE_FIELD in bundle:
             raise ValueError('model_materials_guide_contract_not_allowed')
         if any(text not in bundle.get('article',{}).get('content','') for text in variant_disclosures):
@@ -1655,7 +1665,7 @@ class Runtime:
         return {'status': 'queued', 'jobs': [{'id': j['id'], 'targetId': j['revisionContext']['baseArticle']['id'],
                                              'stage': j['stage']} for j in sorted(jobs, key=lambda j:j['priority'])]}
 
-    def _produce_requested_revision(self):
+    def _produce_requested_revision(self, *, weekly=False, target=None):
         self._require_running()
         from isuka_draft_recovery import eligible, recovery_path
         jobs = self.ledger.list_jobs()
@@ -1663,6 +1673,14 @@ class Runtime:
         recovery = next((j for j in jobs if eligible(j) and not recovery_path(self.root, j).exists()), None)
         if not self.config.get('generationEnabled') or not (pending or recovery):
             return None
+        period = None
+        if weekly and not recovery and self.ledger.production_schedule.initial is not None:
+            from weekly_mix import revision_period
+            period = revision_period(self, self.clock(), jobs)
+            if target is not None:
+                pending = [j for j in pending if j['id'] == target]
+            if not period or not pending:
+                return None
         job = recovery or min(pending, key=lambda j: j['priority'])
         marker = (recovery_path(self.root, job) if recovery
                   else self.root / 'revision-production-attempts' / (job['id'] + '.json'))
@@ -1675,8 +1693,12 @@ class Runtime:
             if recovery and needs_citation_review(job):
                 delivery = recheck_citations(self, job)
             else:
-                delivery = (self._make_article(job, self._context(), recover_isuka_draft=True)
-                            if recovery else self._make_article(job, self._context()))
+                if recovery:
+                    delivery = self._make_article(job, self._context(), recover_isuka_draft=True)
+                elif period:
+                    delivery = self._make_article(job, self._context(), weekly_period=period)
+                else:
+                    delivery = self._make_article(job, self._context())
             atomic(marker, {'status': 'completed', 'at': stamp()})
             status = 'awaiting_astra_review' if isinstance(delivery, dict) and delivery.get('status') == 'awaiting_astra_review' else 'awaiting_approval'
             return {'id': job['id'], 'status': status}
@@ -2295,6 +2317,9 @@ class Runtime:
         self.ledger.assert_not_owner_held(id)
         if kind == 'social' and not self._social_review_allowed(id):
             raise ValueError('social_review_disabled')
+        status, _ = self.ledger.approval_delivery(id, kind)
+        if status == 'approval_expired_unapproved':
+            return {'status': status, 'deferred': True}
         job = self.ledger.get_job(id)
         target = job if kind == 'article' else job.get('social', {})
         require_current_review(target.get('bundle') if kind == 'article' else target.get('proposal'),
@@ -2321,14 +2346,9 @@ class Runtime:
             if (staged.get('status') != 'private_revision' or staged.get('revision') != job['revision']
                     or staged.get('articleId') != job['bundle']['article']['id']):
                 raise ValueError('ISUKA private revision staging failed')
-        with sqlite3.connect(self.ledger.db_path) as db:
-            rows = db.execute('SELECT data FROM requests WHERE job_id=? AND kind=? ORDER BY rowid DESC', (id, kind)).fetchall()
-        active = next((json.loads(row[0]) for row in rows if json.loads(row[0])['status'] in ('created', 'delivered')), None)
-        if active and active['status'] == 'delivered':
-            if datetime.fromisoformat(active['expires_at']) > datetime.now(JST):
-                return {'status': 'already_delivered'}
-            active = None
-        req = active or self.ledger.create_request(id, kind)
+        if status == 'already_delivered':
+            return {'status': status}
+        req = self.ledger.create_request(id, kind, limit_renewal=True)
         marker = self.root / 'deliveries' / (req['request_id'] + '.json')
         if marker.exists():
             raise ValueError('delivery_requires_reconciliation')
@@ -2943,7 +2963,9 @@ class Runtime:
             except Exception as error:
                 results.append({'id': job['id'], 'status': 'attention', 'reason': reason(error)})
         try:
-            revision_result = (self._produce_requested_revision()
+            target = next((a.get('jobId') for a in dispatch['actions']
+                           if a['kind'] == 'produce_revision'), None) if dispatch else None
+            revision_result = (self._produce_requested_revision(weekly=True, target=target)
                                if dispatch is None or any(action[0] == 'produce_revision' for action in actions)
                                else None)
         except Exception as error:

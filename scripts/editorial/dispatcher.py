@@ -180,19 +180,15 @@ class DeterministicDispatcher:
         return effects, manager
 
     def _delivery_needed(self, job_id, kind, now):
-        with sqlite3.connect(self.runtime.ledger.db_path) as db:
-            rows = db.execute(
-                'SELECT data FROM requests WHERE job_id=? AND kind=? ORDER BY rowid DESC',
-                (job_id, kind)).fetchall()
-        active = next((json.loads(row[0]) for row in rows
-                       if json.loads(row[0]).get('status') in ('created', 'delivered')), None)
-        if active is None:
-            return True, None
-        if active['status'] == 'delivered':
-            return datetime.fromisoformat(active['expires_at']) <= now, None
-        marker = self.runtime.root / 'deliveries' / (active['request_id'] + '.json')
-        if marker.exists():
-            return False, 'delivery_requires_reconciliation'
+        status, request = self.runtime.ledger.approval_delivery(job_id, kind, now)
+        if status == 'approval_expired_unapproved':
+            return False, status
+        if status == 'already_delivered':
+            return False, None
+        if status == 'created':
+            marker = self.runtime.root / 'deliveries' / (request['request_id'] + '.json')
+            if marker.exists():
+                return False, 'delivery_requires_reconciliation'
         return True, None
 
     def _buffer_journal(self, job):
@@ -248,8 +244,12 @@ class DeterministicDispatcher:
                                         'reason': 'independent_review_requires_correction',
                                     })
                                     continue
-                                base['actions'].append({'kind': 'deliver', 'jobId': job['id'],
-                                                        'deliveryKind': 'article'})
+                                needed, blocked = self._delivery_needed(job['id'], 'article', now)
+                                if blocked:
+                                    base['blocked'].append({'jobId': job['id'], 'reason': blocked})
+                                elif needed:
+                                    base['actions'].append({'kind': 'deliver', 'jobId': job['id'],
+                                                            'deliveryKind': 'article'})
                             article_waiting = True
                             continue
                 except ValueError:
@@ -427,7 +427,10 @@ class DeterministicDispatcher:
             return base
         candidates = [job for job in ready if job['stage'] == 'candidate']
         revisions = [job for job in candidates if job.get('kind') == 'article_revision']
-        if revisions and self.runtime.config.get('generationEnabled') is True:
+        from weekly_mix import regular_due, revision_period
+        schedule = self.runtime.ledger.production_schedule
+        if (revisions and self.runtime.config.get('generationEnabled') is True
+                and (schedule.initial is None or revision_period(self.runtime, now, jobs))):
             job = min(revisions, key=lambda item: item['priority'])
             base['actions'].append({'kind': 'produce_revision', 'jobId': job['id']})
             return base
@@ -454,7 +457,7 @@ class DeterministicDispatcher:
                 period_count = sum(job.get('kind') not in
                                    ('article_revision','supplemental_article')
                                    and job.get('week') == period for job in jobs)
-                regular_incomplete = period_count < 3
+                regular_incomplete = regular_due(self.runtime.root, period, period_count)
             if (regular_incomplete and len(pending) < 3
                     and self.runtime.config.get('publicationEnabled') is True):
                 base['actions'].append({'kind': 'produce', 'jobId': None})
@@ -471,7 +474,7 @@ class DeterministicDispatcher:
             period_count = sum(job.get('kind') not in ('article_revision', 'supplemental_article')
                                and job['week'] == period
                                for job in jobs)
-            if len(pending) < 3 and period_count < 3:
+            if len(pending) < 3 and regular_due(self.runtime.root, period, period_count):
                 base['actions'].append({'kind': 'produce', 'jobId': None})
                 return base
         if (self.runtime.config.get('generationEnabled') is True and len(pending) < 3

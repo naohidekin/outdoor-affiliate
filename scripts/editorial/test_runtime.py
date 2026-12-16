@@ -395,7 +395,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(marker['requestMayHaveOccurred'])
         self.assertIsNone(marker['requestOccurred'])
 
-    def test_mixed_insufficient_pool_returns_same_known_hold_without_second_ai_call(self):
+    def test_mixed_two_candidates_start_without_research_retry(self):
         self.configure_production_schedule()
         from test_research_contract_recovery import matched_selection_fixture
         proposals, feed, research = matched_selection_fixture()
@@ -407,18 +407,20 @@ class RuntimeTests(unittest.TestCase):
                              return_value={'proposals': proposals}) as model:
             clock.now.return_value = datetime(2026, 11, 20, 9, tzinfo=JST)
             first = self.runtime.produce()
-            second = self.runtime.produce()
-        expected = {'status': 'blocked', 'reason': 'insufficient_qualified_period_pool',
-                    'articles': [], 'eligibleCount': 2, 'unfilled': 1}
-        self.assertEqual(expected, first)
-        self.assertEqual(expected, second)
+            self.runtime.produce()
+        self.assertEqual('completed', first['status'])
+        self.assertEqual(2, len(first['articles']))
+        self.assertTrue(all(article['status'] == 'blocked' and
+                            article['reason'] == 'nonproduct_source_recheck_unavailable'
+                            for article in first['articles']))
         collect.assert_called_once()
         model.assert_called_once()
         marker = json.loads((self.runtime.root / 'production-attempts' /
                              '2026-11-20.json').read_text())
-        self.assertEqual('selection_hold', marker['status'])
-        self.assertEqual('insufficient_qualified_period_pool', marker['holdReason'])
-        self.assertEqual([], self.runtime.ledger.list_jobs())
+        self.assertEqual(('generated', 'selected', 1, 2, 1), (
+            marker['status'], marker['selection'], marker['weeklyMix'],
+            marker['eligibleCount'], marker['unfilled']))
+        self.assertEqual(2, len(self.runtime.ledger.list_jobs()))
 
     def test_supplemental_before_not_before_has_no_catalog_marker_or_model(self):
         self.config['supplementalApparelEnabled'] = True
