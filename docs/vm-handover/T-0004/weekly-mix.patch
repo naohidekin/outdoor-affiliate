@@ -1,0 +1,487 @@
+diff --git a/scripts/editorial/dispatcher.py b/scripts/editorial/dispatcher.py
+--- a/scripts/editorial/dispatcher.py
++++ b/scripts/editorial/dispatcher.py
+@@ -427,7 +427,9 @@
+             return base
+         candidates = [job for job in ready if job['stage'] == 'candidate']
+         revisions = [job for job in candidates if job.get('kind') == 'article_revision']
+-        if revisions and self.runtime.config.get('generationEnabled') is True:
++        from weekly_mix import regular_due, revision_period
++        if (revisions and self.runtime.config.get('generationEnabled') is True
++                and revision_period(self.runtime, now, jobs)):
+             job = min(revisions, key=lambda item: item['priority'])
+             base['actions'].append({'kind': 'produce_revision', 'jobId': job['id']})
+             return base
+@@ -454,7 +456,7 @@
+                 period_count = sum(job.get('kind') not in
+                                    ('article_revision','supplemental_article')
+                                    and job.get('week') == period for job in jobs)
+-                regular_incomplete = period_count < 3
++                regular_incomplete = regular_due(self.runtime.root, period, period_count)
+             if (regular_incomplete and len(pending) < 3
+                     and self.runtime.config.get('publicationEnabled') is True):
+                 base['actions'].append({'kind': 'produce', 'jobId': None})
+@@ -471,7 +473,7 @@
+             period_count = sum(job.get('kind') not in ('article_revision', 'supplemental_article')
+                                and job['week'] == period
+                                for job in jobs)
+-            if len(pending) < 3 and period_count < 3:
++            if len(pending) < 3 and regular_due(self.runtime.root, period, period_count):
+                 base['actions'].append({'kind': 'produce', 'jobId': None})
+                 return base
+         if (self.runtime.config.get('generationEnabled') is True and len(pending) < 3
+diff --git a/scripts/editorial/ledger.py b/scripts/editorial/ledger.py
+--- a/scripts/editorial/ledger.py
++++ b/scripts/editorial/ledger.py
+@@ -560,9 +560,10 @@
+     def _put(self, db, job, kind):
+         from supplemental_reselection import assert_not_held
+         assert_not_held(self.root, db, job['id'])
+-        if job.get('kind') != 'article_revision' and not job['publication'] and job['stage'] != 'rejected':
++        from regular_backfill import pending
++        if pending(job) and not job.get('publication'):
+             others = [json.loads(row[0]) for row in db.execute('SELECT data FROM jobs WHERE id!=?', (job['id'],))]
+-            require(sum(other.get('kind') != 'article_revision' and not other['publication'] and other['stage'] != 'rejected' for other in others) < 3, 'pending cap reached')
++            require(sum(pending(other) for other in others) < 3, 'pending cap reached')
+         job['updated_at'] = timestamp().isoformat()
+         db.execute('INSERT OR REPLACE INTO jobs VALUES (?,?)', (job['id'], canonical(job)))
+         self._event(db, job['id'], kind, job)
+diff --git a/scripts/editorial/regular_backfill.py b/scripts/editorial/regular_backfill.py
+--- a/scripts/editorial/regular_backfill.py
++++ b/scripts/editorial/regular_backfill.py
+@@ -15,15 +15,16 @@
+ 
+ def pending(job):
+     publication = job.get('publication')
+-    return (job.get('kind') != 'article_revision' and job.get('stage') != 'rejected'
++    return ((regular(job) or job.get('kind') == 'supplemental_article'
++             or 'weeklyRevision' in job) and job.get('stage') != 'rejected'
+             and not (isinstance(publication, dict) and publication.get('verified') is True))
+ 
+ 
+-def _themes(value):
+-    if (not isinstance(value, list) or len(value) != 3
++def _themes(value, *, partial=False):
++    if (not isinstance(value, list) or len(value) > 3 or (not partial and len(value) != 3)
+             or any(not isinstance(theme, dict) or not isinstance(theme.get('slug'), str)
+                    or not theme['slug'].strip() for theme in value)
+-            or len({theme['slug'] for theme in value}) != 3):
++            or len({theme['slug'] for theme in value}) != len(value)):
+         raise ValueError(RECONCILE)
+     return value
+ 
+@@ -40,6 +41,18 @@
+         if attempt.get('period', period) != period:
+             raise ValueError(RECONCILE)
+         if 'themes' in attempt:
++            if attempt.get('weeklyMix') == 1:
++                themes = _themes(attempt['themes'], partial=True)
++                receipt = json.loads((root / 'period-receipts' / (period + '.json')).read_text())
++                if (not isinstance(receipt, dict) or attempt.get('period') != period
++                        or attempt.get('selection') != 'selected'
++                        or receipt.get('period') != period or receipt.get('status') != 'selected'
++                        or receipt.get('selectedSlugs') != [t['slug'] for t in themes]
++                        or any(row.get('eligibleCount') != len(themes)
++                               or row.get('unfilled') != 3 - len(themes)
++                               for row in (attempt, receipt))):
++                    raise ValueError(RECONCILE)
++                return themes
+             return _themes(attempt['themes'])
+         # Older mixed research saved proposals and a separate exact selection.
+         # Rebind its saved public sources; never rerank or fetch new evidence.
+@@ -62,7 +75,10 @@
+ 
+ def backfill(ledger, period, themes, now, *, catalog_corrections=None):
+     """Pin the pool and create/consume slots in one authoritative transaction."""
+-    themes = copy.deepcopy(_themes(themes))
++    if isinstance(themes, list) and len(themes) < 3:
++        if not themes or load_selection(ledger.root, period) != themes:
++            raise ValueError(RECONCILE)
++    themes = copy.deepcopy(_themes(themes, partial=True))
+     if ledger.production_schedule.period_key(now) != period:
+         raise ValueError('production not due')
+     key = 'regular_selection:v1:' + period
+diff --git a/scripts/editorial/reporting.py b/scripts/editorial/reporting.py
+--- a/scripts/editorial/reporting.py
++++ b/scripts/editorial/reporting.py
+@@ -317,6 +317,8 @@
+                 if kind == 'weekly':
+                     from editorial_learning import (load_editorial_learnings, read_weekly_decision,
+                                                     weekly_options, weekly_report_section)
++                    from weekly_mix import summary as production_summary
++                    text += '\n\n' + production_summary(self.root, jobs or [], now)
+                     observations = load_editorial_learnings(self.root, weekly_period=period)
+                     text += '\n\n【週次レビュー】\n' + weekly_report_section(
+                         weekly_options(observations), read_weekly_decision(self.root, now, include_hold=True))
+diff --git a/scripts/editorial/runtime.py b/scripts/editorial/runtime.py
+--- a/scripts/editorial/runtime.py
++++ b/scripts/editorial/runtime.py
+@@ -770,7 +770,7 @@
+                             'safety thresholds and product recommendations outside this nonproduct scope. '
+                             'The winter sleeping-bag guide is a separate existing-article revision. '
+                             'Keep new proposals distinct from the existing cot-versus-mat and cold-weather guides. '
+-                            'The regular pool needs three qualified new articles. Seek additional distinct new candidates '
++                            'Return up to three qualified new articles; fewer are valid. Seek additional distinct new candidates '
+                             'with relevant own-site demand and adequate primary evidence within the same response. '
+                             'An existing update or hold does not fill a new-article slot. For each proposal, decide '
+                             'the route before writing the rationale: new means overlapArticleIds=[], existing_update '
+@@ -871,7 +871,7 @@
+                             'publication': 'prohibited', 'proposals': updates})
+                     atomic(research_attempt, {
+                         'status': ('selection_hold' if selection['status'] == 'hold' else 'generated'),
+-                        'period': week, 'themes': themes,
++                        'period': week, 'themes': themes, 'weeklyMix': 1,
+                         'proposals': proposals, 'selection': selection['status'],
+                         'holdReason': selection['holdReason'],
+                         'eligibleCount': selection['eligibleCount'],
+@@ -951,7 +951,7 @@
+                 return {'status': 'blocked', 'reason': selection['holdReason'], 'articles': [],
+                         'eligibleCount': selection['eligibleCount'], 'unfilled': selection['unfilled']}
+             saved_themes = themes
+-        if saved_themes is not None:
++        if saved_themes:
+             backfill(self.ledger, week, saved_themes, now)
+         results = []
+         with self.ledger._tx() as db:
+@@ -1193,7 +1193,7 @@
+         return copy.deepcopy(proofs)
+ 
+     def _make_article(self, job, context, *, prepared_revision_source=None,
+-                      recover_isuka_draft=False):
++                      recover_isuka_draft=False, weekly_period=None):
+         self._require_running()
+         self.ledger.assert_not_owner_held(job['id'])
+         context = self._wise_context(context)
+@@ -1333,9 +1333,16 @@
+             from isuka_draft_recovery import cached_draft, correct
+             bundle = correct(cached_draft(self, job, draft_inputs))
+         else:
++            from weekly_mix import reserve, record_draft
++            if weekly_period is not None:
++                if gathered.get('blocked') or not gathered.get('products'):
++                    raise ValueError('weekly_revision_products_unverified')
++                reserve(self.ledger, job, weekly_period, self.clock())
+             bundle = self._run_model_stage(job, 'draft', draft_inputs,
+                 lambda: self.models.draft(job['theme'], gathered),
+                 self._model_routes()['draft']['requested'])
++            if weekly_period or job.get('weeklyRevision') or job.get('regularSelection'):
++                record_draft(self.ledger, job, weekly_period or job.get('weeklyRevision') or job['week'])
+         if MATERIALS_GUIDE_FIELD in bundle:
+             raise ValueError('model_materials_guide_contract_not_allowed')
+         if any(text not in bundle.get('article',{}).get('content','') for text in variant_disclosures):
+@@ -1655,7 +1662,7 @@
+         return {'status': 'queued', 'jobs': [{'id': j['id'], 'targetId': j['revisionContext']['baseArticle']['id'],
+                                              'stage': j['stage']} for j in sorted(jobs, key=lambda j:j['priority'])]}
+ 
+-    def _produce_requested_revision(self):
++    def _produce_requested_revision(self, *, weekly=False, target=None):
+         self._require_running()
+         from isuka_draft_recovery import eligible, recovery_path
+         jobs = self.ledger.list_jobs()
+@@ -1663,6 +1670,14 @@
+         recovery = next((j for j in jobs if eligible(j) and not recovery_path(self.root, j).exists()), None)
+         if not self.config.get('generationEnabled') or not (pending or recovery):
+             return None
++        period = None
++        if weekly and not recovery:
++            from weekly_mix import revision_period
++            period = revision_period(self, self.clock(), jobs)
++            if target is not None:
++                pending = [j for j in pending if j['id'] == target]
++            if not period or not pending:
++                return None
+         job = recovery or min(pending, key=lambda j: j['priority'])
+         marker = (recovery_path(self.root, job) if recovery
+                   else self.root / 'revision-production-attempts' / (job['id'] + '.json'))
+@@ -1676,7 +1691,7 @@
+                 delivery = recheck_citations(self, job)
+             else:
+                 delivery = (self._make_article(job, self._context(), recover_isuka_draft=True)
+-                            if recovery else self._make_article(job, self._context()))
++                            if recovery else self._make_article(job, self._context(), weekly_period=period))
+             atomic(marker, {'status': 'completed', 'at': stamp()})
+             status = 'awaiting_astra_review' if isinstance(delivery, dict) and delivery.get('status') == 'awaiting_astra_review' else 'awaiting_approval'
+             return {'id': job['id'], 'status': status}
+@@ -2943,7 +2958,9 @@
+             except Exception as error:
+                 results.append({'id': job['id'], 'status': 'attention', 'reason': reason(error)})
+         try:
+-            revision_result = (self._produce_requested_revision()
++            target = next((a.get('jobId') for a in dispatch['actions']
++                           if a['kind'] == 'produce_revision'), None) if dispatch else None
++            revision_result = (self._produce_requested_revision(weekly=True, target=target)
+                                if dispatch is None or any(action[0] == 'produce_revision' for action in actions)
+                                else None)
+         except Exception as error:
+diff --git a/scripts/editorial/test_weekly_mix.py b/scripts/editorial/test_weekly_mix.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/editorial/test_weekly_mix.py
+@@ -0,0 +1,159 @@
++"""Offline only. Run with python3 scripts/editorial/test_weekly_mix.py."""
++from datetime import datetime, timedelta
++import json
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++
++from ledger import Ledger
++from production_schedule import JST, ProductionSchedule
++import topic_selection as topics
++from regular_backfill import backfill, load_selection
++from weekly_mix import record_draft, regular_due, reserve, revision_period, summary
++
++NOW = datetime(2026, 12, 11, 9, tzinfo=JST)
++WEEK = '2026-12-11'
++
++
++class Weekly(unittest.TestCase):
++    def setUp(self):
++        tmp = TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name).resolve()
++        # Isolated schema for these ledger methods only. No runner initialization.
++        self.db = Ledger.__new__(Ledger)
++        self.db.root = self.root
++        self.db.db_path = self.root / 'fixture.sqlite3'
++        with self.db._tx() as db:
++            db.executescript("""
++                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
++                CREATE TABLE jobs (id TEXT PRIMARY KEY, data TEXT);
++                CREATE TABLE effects (status TEXT);
++                CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT, job_id TEXT, kind TEXT, data TEXT);
++            """)
++        self.db.production_schedule = ProductionSchedule({
++            'initialProductionAt': '2026-11-20T09:00:00+09:00',
++            'effectiveFrom': '2026-11-27', 'weekday': 4, 'hour': 9})
++        self.runtime = SimpleNamespace(root=self.root, ledger=self.db)
++        for name in ['production-attempts', 'period-receipts']:
++            (self.root / name).mkdir()
++        self.path = self.root / 'production-attempts' / (WEEK + '.json')
++
++    def select(self, n):
++        proposals = [dict(slug=str(i), priority=i, title='テント', readerQuestion='選び方',
++                          sourceIds=[], productIds=['example'], outline=[], overlapArticleIds=[],
++                          proposedAction='new', needsStatus='observed') for i in range(n)]
++        with patch.object(topics, '_rich_overlap', return_value=None), patch.object(
++                topics, '_need_evidence', return_value=('related_page_proxy', {}, [], [])):
++            result = topics.select_proposals(proposals, signals=[], existing=[], queued=[], feed={})
++        themes = result['selected']
++        self.assertEqual(len(themes), min(n, 3))
++        self.assertEqual(result['unfilled'], max(0, 3-n))
++        common = dict(period=WEEK, eligibleCount=len(themes), unfilled=result['unfilled'])
++        self.path.write_text(json.dumps(dict(common, status='generated', weeklyMix=1,
++                                             selection=result['status'], themes=themes)))
++        receipt = dict(common, status=result['status'], selectedSlugs=[t['slug'] for t in themes])
++        (self.root / 'period-receipts' / self.path.name).write_text(json.dumps(receipt))
++        return load_selection(self.root, WEEK)
++
++    def start(self, n):
++        themes = self.select(n)
++        if themes:
++            created = backfill(self.db, WEEK, themes, NOW)
++            self.assertEqual(len(created), min(n, 3))
++            self.assertEqual(backfill(self.db, WEEK, themes, NOW), [])
++            for job in created:
++                record_draft(self.db, job, WEEK)
++                with self.db._tx() as db:
++                    job['stage'] = 'awaiting_approval'
++                    self.db._put(db, job, 'fixture')
++        self.assertFalse(regular_due(self.root, WEEK, min(n, 3)))
++
++    def revision(self, i, stage='candidate'):
++        job = dict(id=f'r{i}', kind='article_revision', week='2026-12-07',
++                   theme={'slug': f'r{i}'}, stage=stage, publication=None)
++        with self.db._tx() as db:
++            self.db._put(db, job, 'fixture')
++        return job
++
++    def report(self):
++        return summary(self.root, self.db.list_jobs(), NOW + timedelta(days=3))
++
++    def test_two_plus_held(self):
++        self.start(2)
++        self.revision(1, 'error')
++        self.assertIn('候補不足のため 2 本で実施', self.report())
++
++    def test_zero(self):
++        self.start(0)
++        self.assertIn('候補不足のため 0 本で実施', self.report())
++        self.assertEqual(revision_period(self.runtime, NOW, []), WEEK)
++
++    def test_one(self):
++        self.start(1)
++        self.assertIn('候補不足のため 1 本で実施', self.report())
++
++    def test_mixed(self):
++        self.start(2)
++        job = self.revision(1)
++        self.assertIsNone(revision_period(self.runtime, NOW - timedelta(seconds=1), self.db.list_jobs()))
++        self.assertEqual(revision_period(self.runtime, NOW, self.db.list_jobs()), WEEK)
++        reserve(self.db, job, WEEK, NOW)
++        self.assertNotIn('候補不足', self.report())
++        record_draft(self.db, job, WEEK)
++        self.assertIn('新規2本＋改稿1本', self.report())
++        with self.assertRaises(ValueError):
++            reserve(self.db, self.revision(2), WEEK, NOW)
++
++    def test_revisions_only(self):
++        self.start(0)
++        for i in range(3):
++            job = self.revision(i)
++            reserve(self.db, job, WEEK, NOW)
++            record_draft(self.db, job, WEEK)
++        self.assertIn('新規0本＋改稿3本', self.report())
++        self.assertIsNone(revision_period(self.runtime, NOW, self.db.list_jobs()))
++
++    def test_carryover(self):
++        with self.db._tx() as db:
++            for i in range(2):
++                self.db._put(db, dict(id=f'old{i}', stage='awaiting_approval', week='2026-12-04',
++                                      theme={'slug': f'old{i}'}, publication=None), 'fixture')
++        themes = self.select(2)
++        self.assertEqual(len(backfill(self.db, WEEK, themes, NOW)), 1)
++        self.assertIsNone(revision_period(self.runtime, NOW, self.db.list_jobs()))
++        self.assertNotIn('候補不足', self.report())
++
++    def test_published_slot_is_not_reused(self):
++        self.start(2)
++        job = self.revision(1)
++        reserve(self.db, job, WEEK, NOW)
++        record_draft(self.db, job, WEEK)
++        with self.db._tx() as db:
++            job.update(publication={'verified': True}, stage='published')
++            self.db._put(db, job, 'fixture')
++        self.assertIsNone(revision_period(self.runtime, NOW, self.db.list_jobs()))
++
++    def test_limit(self):
++        self.start(4)
++        self.assertIsNone(revision_period(self.runtime, NOW, self.db.list_jobs()))
++        self.assertIn('新規3本＋改稿0本', self.report())
++
++    def test_old_hold(self):
++        self.path.write_text(json.dumps(dict(status='selection_hold', eligibleCount=2)))
++        self.assertIsNone(load_selection(self.root, WEEK))
++        self.assertIsNone(revision_period(self.runtime, NOW, []))
++
++    def test_corruption(self):
++        themes = self.select(2)
++        data = json.loads(self.path.read_text())
++        for bad in [themes[:1], [themes[0]] * 2]:
++            self.path.write_text(json.dumps(dict(data, themes=bad)))
++            with self.assertRaises(ValueError):
++                load_selection(self.root, WEEK)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/scripts/editorial/topic_selection.py b/scripts/editorial/topic_selection.py
+--- a/scripts/editorial/topic_selection.py
++++ b/scripts/editorial/topic_selection.py
+@@ -1231,15 +1231,9 @@
+     for _, _, record in eligible:
+         record.update(status="rejected", reason="period_selection_limit")
+     selected = [item["proposal"] for item in decisions if item["status"] == "selected"]
+-    if len(selected) < min(limit, 3):
+-        for record in decisions:
+-            if record["status"] == "selected":
+-                record.update(status="hold", reason="insufficient_qualified_period_pool")
+-        return {"selected": [], "decisions": decisions, "status": "hold",
+-                "eligibleCount": len(selected), "unfilled": min(limit, 3) - len(selected),
+-                "holdReason": "insufficient_qualified_period_pool"}
+     return {"selected": selected, "decisions": decisions,
+-            "status": "selected", "eligibleCount": len(selected), "unfilled": 0,
++            "status": "selected", "eligibleCount": len(selected),
++            "unfilled": min(limit, 3) - len(selected),
+             "holdReason": None}
+ 
+ 
+diff --git a/scripts/editorial/weekly_mix.py b/scripts/editorial/weekly_mix.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/editorial/weekly_mix.py
+@@ -0,0 +1,82 @@
++"""Weekly production accounting. Never approve, publish or request a model here."""
++from datetime import timedelta
++import json
++
++from regular_backfill import load_selection, pending, regular
++
++
++def regular_due(root, period, count):
++    selection = load_selection(root, period)
++    return count < (3 if selection is None else len(selection))
++
++
++def available(root, period, jobs):
++    if not period or sum(map(pending, jobs)) >= 3:
++        return False
++    themes = load_selection(root, period)
++    if themes is None:
++        return False
++    current = [j for j in jobs if regular(j) and j['week'] == period]
++    if ({j['theme']['slug'] for j in current} != {t['slug'] for t in themes}
++            or any(j['stage'] == 'candidate' for j in current)):
++        return False
++    return len(current) + sum(j.get('weeklyRevision') == period for j in jobs) < 3
++
++
++def revision_period(runtime, now, jobs):
++    schedule = runtime.ledger.production_schedule
++    if schedule.is_due(now):
++        period = schedule.period_key(now)
++        if available(runtime.root, period, jobs):
++            return period
++    return None
++
++
++def reserve(ledger, job, period, now):
++    # Run only after the usual per-product source and purchase checks.
++    with ledger._tx() as db:
++        current = ledger._get(db, job['id'])
++        jobs = [json.loads(row[0]) for row in db.execute('SELECT data FROM jobs')]
++        if (current != job or current.get('kind') != 'article_revision'
++                or current['stage'] != 'candidate' or 'weeklyRevision' in current
++                or not ledger.production_schedule.is_due(now)
++                or ledger.production_schedule.period_key(now) != period
++                or not available(ledger.root, period, jobs)):
++            raise ValueError('weekly_revision_slot_unavailable')
++        current['weeklyRevision'] = period
++        ledger._put(db, current, 'weekly_revision_reserved')
++        job.update(current)
++
++
++def record_draft(ledger, job, period):
++    with ledger._tx() as db:
++        current = ledger._get(db, job['id'])
++        if 'weeklyDraft' not in current:
++            current['weeklyDraft'] = period
++            ledger._put(db, current, 'weekly_draft_generated')
++            job.update(current)
++
++
++def summary(root, jobs, now):
++    # Monday reports refer to the most recent Friday, not the analytics Monday.
++    period = (now.date() - timedelta(days=(now.weekday() - 4) % 7)).isoformat()
++    try:
++        themes = load_selection(root, period)
++    except (OSError, ValueError, TypeError, AttributeError):
++        return f'制作週 {period} 選定記録の照合が必要'
++    if themes is None:
++        return f'制作週 {period} 選定未確定'
++    fresh = [j for j in jobs if regular(j) and j['week'] == period]
++    revisions = [j for j in jobs if j.get('weeklyRevision') == period]
++    new, revised = [sum(j.get('weeklyDraft') == period for j in group)
++                    for group in (fresh, revisions)]
++    count = new + revised
++    text = f'制作週 {period} 初稿作成済み 新規{new}本＋改稿{revised}本（目標3本）'
++    if count < 3:
++        if (new < len(themes) or revised < len(revisions)
++                or sum(map(pending, jobs)) >= 3
++                or any(j.get('kind') == 'article_revision' and j['stage'] == 'candidate'
++                       for j in jobs)):
++            return text + f'\n{count} 本で実施（制作枠・進行状況・保留理由を確認）'
++        return text + f'\n候補不足のため {count} 本で実施'
++    return text
