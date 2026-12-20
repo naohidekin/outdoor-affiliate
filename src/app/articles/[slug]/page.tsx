@@ -88,7 +88,7 @@ function ownedComparisonMarker(article: Article, products: Product[]): Compariso
   return marker;
 }
 
-export function articleProductsForRendering(article: Article, products: Product[]): Product[] {
+function articleProductsForRendering(article: Article, products: Product[]): Product[] {
   return ownedComparisonMarker(article, products)
     ? products.map((product) => ({ ...product, imageUrl: "" }))
     : products;
