@@ -149,6 +149,8 @@ test('nonproduct public verification scopes commerce to the unique bound article
 
 test('expanded official references require exact URL, public ID and claim scope', () => {
   const contracts = [
+    { id: 'public:thermarest-pad-r-value-stacking', url: 'https://cascadedesigns.com/en-ca/blogs/thermarest-gear/ultimate-guide-sleeping-pads',
+      scope: 'pad-r-value-stacking', excerpt: 'R-value is additive when two sleeping pads are stacked.' },
     { id: 'public:coleman-synthetic-wash', url: 'https://www.coleman.co.jp/customersupport/faq/?category=sleeping-bag',
       scope: 'coleman-synthetic-wash-decision', excerpt: 'ウォッシャブルアイコンと縫い付けラベルを確認します。' },
     { id: 'public:thermos-product-parts', url: 'https://www.thermos.jp/goods/pdpts',
