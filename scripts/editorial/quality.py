@@ -432,6 +432,13 @@ def inspect_bundle(bundle):
             return []
         return value
     products, images, references = records("products"), records("images"), records("references")
+    import comparison_illustration as comparison
+    diagram = comparison.marker(article) is not None
+    if diagram:
+        try:
+            comparison.validate_bundle(bundle)
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            fail("image", str(error))
     failures.extend(montbell_wear_claim_issues(article, products))
     selected_products = [p for p in products if p.get('id') in (article.get('productIds') or [])]
     for issue in purchase_anchor_issues(content, selected_products):
@@ -557,18 +564,19 @@ def inspect_bundle(bundle):
         product = product_map.get(pid)
         if product is None:
             continue
-        image_url = product.get("imageUrl")
-        url(image_url, f"product {pid}.imageUrl")
-        matching_images = [i for i in images if i.get("productId") == pid
-                           and i.get("url") == image_url and i.get("verified") is True]
-        if not matching_images:
-            fail("image", f"{pid}: matching runner verified image metadata required")
-        if apparel_requested(product) and not any(
-                binding_matches_product(image.get("apparelBinding"), product)
-                and isinstance(image["apparelBinding"].get("imageUrls"), list)
-                and image.get("url") in image["apparelBinding"]["imageUrls"]
-                for image in matching_images):
-            fail("apparel", f"{pid}: official image lacks exact apparel binding")
+        if not diagram:
+            image_url = product.get("imageUrl")
+            url(image_url, f"product {pid}.imageUrl")
+            matching_images = [i for i in images if i.get("productId") == pid
+                               and i.get("url") == image_url and i.get("verified") is True]
+            if not matching_images:
+                fail("image", f"{pid}: matching runner verified image metadata required")
+            if apparel_requested(product) and not any(
+                    binding_matches_product(image.get("apparelBinding"), product)
+                    and isinstance(image["apparelBinding"].get("imageUrls"), list)
+                    and image.get("url") in image["apparelBinding"]["imageUrls"]
+                    for image in matching_images):
+                fail("apparel", f"{pid}: official image lacks exact apparel binding")
         usable = 0
         for channel, field in (("rakuten", "affiliateUrl"), ("amazon", "amazonUrl"), ("yahoo", "yahooUrl")):
             value = product.get(field)

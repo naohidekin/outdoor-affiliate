@@ -76,6 +76,71 @@ const uniqueStrings = value => Array.isArray(value) && value.length > 0 && value
 const awareTimestamp = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
   && Number.isFinite(Date.parse(value));
 const canonicalHash = value => sha(JSON.stringify(sorted(value)));
+const OWNED_COMPARISON_TARGETS = new Map([
+  ['amenity-dome-2-3-sleep-layout', ['tent-sp-amenity-dome-2', 'tent-sp-amenity-dome-3']],
+  ['montbell-alpine-vs-light-alpine-down-parka', ['apparel-montbell-1101708', 'apparel-montbell-1101606']],
+]);
+const COMPARISON_MARKER_KEYS = ['diagramSha256', 'links', 'productIds', 'slug', 'version'];
+const COMPARISON_LINK_KEYS = ['amazon', 'id', 'rakuten'];
+const comparisonReferenceProjection = reference => Object.fromEntries(
+  Object.entries(reference).filter(([key]) => key !== 'checkedAt')
+);
+
+export function validateComparisonIllustrationBundle(bundle) {
+  requireValue(record(bundle) && record(bundle.article) && Array.isArray(bundle.products), 'comparison bundle required');
+  const article = bundle.article, expectedIds = OWNED_COMPARISON_TARGETS.get(article.slug);
+  const marker = article.generationMeta?.comparisonIllustration;
+  requireValue(expectedIds && record(marker) && equal(Object.keys(marker).sort(), COMPARISON_MARKER_KEYS) &&
+    marker.version === 'owned-comparison-v1' && marker.slug === article.slug &&
+    equal(marker.productIds, expectedIds) && equal(article.productIds, expectedIds), 'comparison illustration marker invalid');
+  requireValue(equal(bundle.products.map(product => product?.id), expectedIds) && Array.isArray(marker.links) &&
+    marker.links.length === expectedIds.length, 'comparison product order invalid');
+  for (const [index, link] of marker.links.entries()) {
+    const product = bundle.products[index];
+    requireValue(record(link) && equal(Object.keys(link).sort(), COMPARISON_LINK_KEYS) && link.id === expectedIds[index] &&
+      nonempty(link.rakuten) && nonempty(link.amazon) && link.rakuten === product.affiliateUrl && link.amazon === product.amazonUrl,
+    'comparison affiliate binding invalid');
+    for (const value of [link.rakuten, link.amazon]) {
+      let url;
+      try { url = new URL(value); } catch { requireValue(false, 'comparison affiliate URL invalid'); }
+      requireValue(url.protocol === 'https:', 'comparison affiliate URL invalid');
+    }
+  }
+  requireValue(Array.isArray(bundle.references) && bundle.references.length > 0 && bundle.references.every(record),
+    'comparison references required');
+  const unique = new Map();
+  for (const reference of bundle.references) {
+    if (!['manufacturer', 'manufacturer-spec', 'manufacturer-notice'].includes(reference.kind)) continue;
+    const projection = comparisonReferenceProjection(reference);
+    const id = `public:${canonicalHash(projection).slice(0, 20)}`;
+    unique.set(id, projection);
+  }
+  requireValue(unique.size > 0, 'comparison diagram references missing');
+  const sourceIds = [...unique.keys()], projections = [...unique.values()];
+  const sourceReceiptSha256 = canonicalHash(projections);
+  requireValue(typeof article.content === 'string' && !/!\[|<\s*(?:img|picture|source)\b/i.test(article.content),
+    'comparison diagram must be the only article image');
+  requireValue(Array.isArray(bundle.images) && bundle.images.length === 1, 'comparison diagram must be the only image proof');
+  const image = bundle.images[0], evidence = image?.rendererEvidence;
+  requireValue(record(image) && image.id === `illustration:${marker.diagramSha256.slice(0, 20)}` && image.role === 'eyecatch' &&
+    image.ownership === 'owned_editorial_illustration' && image.depictsRealProduct === false && image.verified === true &&
+    image.sha256 === marker.diagramSha256 && image.contentType === 'image/png' && image.width === 1200 && image.height === 630 &&
+    Number.isSafeInteger(image.size) && image.size > 0 && image.size <= 2 * 1024 * 1024 &&
+    equal(image.referenceIds, sourceIds) && nonempty(image.url) && image.finalUrl === image.url &&
+    /^https:\/\/[^/?#]+\/storage\/v1\/object\/public\/editorial-social-cards\/[a-f0-9]{2}\/[a-f0-9]{64}\.png$/.test(image.url) &&
+    new URL(image.url).pathname.endsWith(`/${image.sha256.slice(0, 2)}/${image.sha256}.png`) &&
+    !('productId' in image) && article.eyecatch === image.url, 'comparison owned diagram invalid');
+  requireValue(record(evidence) && evidence.passed === true && evidence.evidencePassed === true &&
+    evidence.version === 'editorial-illustration-v1' && evidence.networkRequests === 0 &&
+    evidence.pngSha256 === image.sha256 && evidence.bytes === image.size && evidence.contentHash === image.compositionSha256 &&
+    /^[a-f0-9]{64}$/.test(evidence.contentHash || '') && equal(evidence.sourceIds, image.referenceIds) &&
+    evidence.sourceReceiptSha256 === sourceReceiptSha256, 'comparison renderer evidence invalid');
+  return { marker, image, sourceIds, sourceReceiptSha256 };
+}
+
+export function isOwnedComparisonBundle(bundle) {
+  try { validateComparisonIllustrationBundle(bundle); return true; } catch { return false; }
+}
 function merchantOrTrackingUrl(value) {
   try {
     const url = new URL(value, SITE), host = url.hostname.toLowerCase();
@@ -228,6 +293,8 @@ export function validateBundle(bundle) {
     productRow(p);
     requireValue(p.categoryId === a.categoryId, 'product category mismatch');
   }
+  if (OWNED_COMPARISON_TARGETS.has(a.slug) || a.generationMeta?.comparisonIllustration !== undefined)
+    validateComparisonIllustrationBundle(bundle);
 }
 function assertDraft(rows, expected) {
   requireValue(rows.length === 1 && rows[0].id === expected.id && rows[0].slug === expected.slug && rows[0].status === 'draft' &&
@@ -307,8 +374,16 @@ export function verifyPublicHTML(html, bundle) {
     try { const u = new URL(src, SITE); if (u.origin === SITE && u.pathname === '/_next/image') src = u.searchParams.get('url'); } catch { /* no match */ }
     return src;
   });
-  const expectedImages = [...bundle.products.map(p => p.imageUrl), ...(bundle.article.eyecatch ? [bundle.article.eyecatch] : [])];
+  const comparison = isOwnedComparisonBundle(bundle) ? validateComparisonIllustrationBundle(bundle) : null;
+  const expectedImages = comparison ? [comparison.image.url] :
+    [...bundle.products.map(p => p.imageUrl), ...(bundle.article.eyecatch ? [bundle.article.eyecatch] : [])];
   if (expectedImages.some(url => !nonempty(url) || !imageVariants(url).some(v => images.includes(v)))) return false;
+  if (comparison) {
+    if (bundle.products.some(product => nonempty(product.imageUrl) && imageVariants(product.imageUrl).some(value => images.includes(value)))) return false;
+    const article = tags.find(tag => tag.name === 'article' && tag.attrs['data-owned-comparison-illustration'] === comparison.marker.version &&
+      tag.attrs['data-comparison-diagram-sha256'] === comparison.marker.diagramSha256);
+    if (!article) return false;
+  }
   if (bundle.article.productIds?.length === 0) {
     if (!isStrictNonproductBundle(bundle)) return false;
     return !tags.some(tag => tag.name === 'a' && (String(tag.attrs.rel || '').split(/\s+/).includes('sponsored') || (() => {
@@ -317,7 +392,8 @@ export function verifyPublicHTML(html, bundle) {
       } catch { return true; }
     })()));
   }
-  const destinations = bundle.products.flatMap(p => [p.affiliateUrl, p.amazonUrl, p.yahooUrl].filter(nonempty));
+  const destinations = comparison ? comparison.marker.links.flatMap(link => [link.rakuten, link.amazon]) :
+    bundle.products.flatMap(p => [p.affiliateUrl, p.amazonUrl, p.yahooUrl].filter(nonempty));
   return destinations.length > 0 && destinations.every(url => links.includes(url));
 }
 
@@ -351,8 +427,10 @@ export async function verifyApprovedImages(bundle, imageDigest = secureImageDige
     requireValue(card.width === 1200 && card.height === 630 && proofs.length === 1 &&
       ['url', 'sha256', 'size', 'contentType'].every(k => card[k] === proofs[0][k]), 'social card manifest binding missing');
   }
-  const expected = [...bundle.products.map(p => ({ productId: p.id, url: p.imageUrl })),
-    ...(bundle.article.eyecatch ? [{ url: bundle.article.eyecatch }] : [])];
+  const comparison = isOwnedComparisonBundle(bundle) ? validateComparisonIllustrationBundle(bundle) : null;
+  const expected = comparison ? [{ url: comparison.image.url }] :
+    [...bundle.products.map(p => ({ productId: p.id, url: p.imageUrl })),
+      ...(bundle.article.eyecatch ? [{ url: bundle.article.eyecatch }] : [])];
   for (const item of expected)
     requireValue(images.some(i => i.url === item.url && (!item.productId || i.productId === item.productId)), 'approved image URL binding missing');
   // Re-fetch EVERY image bound into the approved bundle, including eyecatches.
@@ -505,6 +583,7 @@ export async function executeNewArticle(input, deps = {}) {
       phase = 'image_readback';
       await verifyApprovedImages(bundle, deps.imageDigest || secureImageDigest);
       // No true until DB, cache and public page all agree with the approved bytes.
+      const comparison = isOwnedComparisonBundle(bundle) ? validateComparisonIllustrationBundle(bundle) : null;
       const commercialRoute = bundle.article.productIds.length === 0 ? { status: 'not_applicable', measured: false, sponsoredCtaCount: 0,
         reason: COMMERCIAL_NA.reason, verifiedBy: COMMERCIAL_NA.verifiedBy } : undefined;
       return { verified: true, url, contentHash: sha(expected.content), remoteUpdatedAt: readback[0].updated_at,
@@ -512,6 +591,9 @@ export async function executeNewArticle(input, deps = {}) {
           editorialContext: bundle.article.generationMeta.editorialContext,
           imageProofs: bundle.images.filter(image => bundle.article.generationMeta.editorialContext.imageProofIds.includes(image.id))
             .map(image => ({ id: image.id, url: image.url, sha256: image.sha256, size: image.size, contentType: image.contentType })) } : {}),
+          ...(comparison ? { comparisonIllustration: comparison.marker,
+            imageProofs: [{ id: comparison.image.id, url: comparison.image.url, sha256: comparison.image.sha256,
+              size: comparison.image.size, contentType: comparison.image.contentType, verified: true }] } : {}),
           ...(bundle.article.generationMeta?.socialCard ? { socialCard: bundle.article.generationMeta.socialCard } : {}) } };
     } catch (error) {
       const failure = new Error('unknown: publication requires reconciliation');

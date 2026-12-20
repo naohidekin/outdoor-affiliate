@@ -10,7 +10,7 @@ export default function ProductMerchantLinks({ product, placement, layout = "res
   const columns = layout === "stacked" ? "grid-cols-1" : layout === "sidebar"
     ? "grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-1" : "grid-cols-1 min-[360px]:grid-cols-2";
   if (!merchants.length) return <p className="text-sm leading-relaxed text-slate-500">{product.specs?.["入手方法"] || "販売店リンクは現在掲載していません。"}</p>;
-  return <div className="not-prose min-w-0">
+  return <div className="not-prose min-w-0" data-merchant-product-id={product.id}>
     <p className="text-sm text-slate-600 mb-2">販売店で価格・在庫を確認</p>
     <div className={`grid gap-2 ${columns}`}>
       {merchants.map(({ href, store, label, rank }) => <AffiliateLink key={store} href={href} store={store} rank={rank}

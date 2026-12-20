@@ -618,6 +618,163 @@ def _camel(row):
     return {key(k): v for k, v in row.items()}
 
 
+AMENITY_DOME_SOURCES = {
+    'tent-sp-amenity-dome-2': {
+        'model': 'SD-020', 'officialSku': 'SNP0125A0645',
+        'officialUrl': 'https://ec.snowpeak.co.jp/item/SNP0125A0645',
+        'instructionsUrl': ('https://snowpeak-ec.s3.amazonaws.com/sys-master/'
+                            'AmazonS3Images/h1b/h82/9029506990110/SD-020_manual.pdf'),
+        'amazonAsin': 'B0FDB8QW62', 'amazonSize': '2人用',
+        'rakutenPath': '/alpen/7005298105/',
+        'rakutenSku': 'alpen:7005298105_70052981050000000',
+        'rakutenVariantId': '70052981050000000',
+        'rakutenGtin13': '4960589865192',
+    },
+    'tent-sp-amenity-dome-3': {
+        'model': 'SD-030', 'officialSku': 'SNP0125A0646',
+        'officialUrl': 'https://ec.snowpeak.co.jp/item/SNP0125A0646',
+        'instructionsUrl': ('https://snowpeak-ec.s3.amazonaws.com/sys-master/'
+                            'AmazonS3Images/hc9/h37/9029507022878/SD-030_manual.pdf'),
+        'amazonAsin': 'B0FDBB3PWK', 'amazonSize': '3人用',
+        'rakutenPath': '/alpen/7005298115/',
+        'rakutenSku': 'alpen:7005298115_70052981150000000',
+        'rakutenVariantId': '70052981150000000',
+        'rakutenGtin13': '4960589865208',
+    },
+}
+
+
+class _AmenityOfficialPage(HTMLParser):
+    """Links retained only from Snow Peak's primary tab-size container."""
+    _VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+             'link', 'meta', 'param', 'source', 'track', 'wbr'}
+
+    def __init__(self, source):
+        super().__init__(convert_charrefs=True)
+        self.stack, self.instructions = [], []
+        self.tab_depth = None
+        self.feed(source)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag not in self._VOID:
+            self.stack.append((tag, attrs))
+        depth = len(self.stack)
+        if tag == 'div' and attrs.get('id') == 'tab-size':
+            self.tab_depth = depth
+        if (self.tab_depth is not None and depth >= self.tab_depth
+                and tag == 'a' and isinstance(attrs.get('href'), str)):
+            self.instructions.append(attrs['href'])
+
+    def handle_endtag(self, tag):
+        depth = len(self.stack)
+        if self.tab_depth == depth and tag == 'div':
+            self.tab_depth = None
+        index = next((i for i in range(len(self.stack) - 1, -1, -1)
+                      if self.stack[i][0] == tag), None)
+        if index is not None:
+            del self.stack[index:]
+
+
+def inspect_amenity_official(product, page_url, html):
+    """Pure exact official-page identity; catalogue specs bind separately."""
+    contract = AMENITY_DOME_SOURCES.get(product.get('id')) if isinstance(product, dict) else None
+    if not contract or _model(product) != contract['model'] or page_url != contract['officialUrl']:
+        return None
+    if not isinstance(html, str):
+        return None
+    page = _Page(html)
+    links = _AmenityOfficialPage(html).instructions
+    if (_primary_identity(page, contract['model'], product.get('brand', '')) is None
+            or links.count(contract['instructionsUrl']) != 1):
+        return None
+    return {'sourceKind': 'snowpeak-amenity-primary-dom', 'model': contract['model'],
+            'officialSku': contract['officialSku'],
+            'instructionsUrl': contract['instructionsUrl']}
+
+
+def _amenity_selected_dimensions(states, asin):
+    if not isinstance(states, list) or len(states) != 1:
+        return None
+    dimensions = states[0].get('sortedDimValuesForAllDims')
+    if not isinstance(dimensions, dict) or set(dimensions) != {'size_name', 'color_name', 'style_name'}:
+        return None
+    result = {}
+    for key in ('size_name', 'color_name', 'style_name'):
+        selected = [row for row in dimensions[key] if isinstance(row, dict)
+                    and row.get('dimensionValueState') == 'SELECTED']
+        if (len(selected) != 1 or selected[0].get('defaultAsin') != asin
+                or not isinstance(selected[0].get('dimensionValueDisplayText'), str)):
+            return None
+        result[key] = selected[0]['dimensionValueDisplayText'].strip()
+    return result
+
+
+def inspect_amenity_purchase(product, page_url, html, channel):
+    """Pure exact merchant binding for the two approved Amenity Dome records."""
+    contract = AMENITY_DOME_SOURCES.get(product.get('id')) if isinstance(product, dict) else None
+    if not contract or _model(product) != contract['model'] or not isinstance(html, str):
+        return None
+    from apparel_identity import _MerchantProduct
+    page = _MerchantProduct(html, amazon=channel == 'amazon')
+    parsed = urlsplit(page_url)
+    if channel == 'amazon':
+        asin = re.search(r'/(?:dp|gp/product)/([A-Z0-9]{10})(?:/|$)', parsed.path)
+        canonicals = [urlsplit(value) for value in page.canonicals]
+        canonical = canonicals[0] if len(canonicals) == 1 else None
+        canonical_asin = (re.search(r'/(?:[^/]+/)?dp/([A-Z0-9]{10})(?:/|$)', canonical.path)
+                          if canonical else None)
+        dimensions = _amenity_selected_dimensions(page.twister_states, contract['amazonAsin'])
+        title = ' '.join(' '.join(page.product_title_parts).split())
+        if (parsed.hostname not in ('amazon.co.jp', 'www.amazon.co.jp')
+                or not asin or asin.group(1) != contract['amazonAsin']
+                or parse_qs(parsed.query).get('th') != ['1']
+                or parse_qs(parsed.query).get('psc') != ['1']
+                or not canonical or canonical.hostname not in ('amazon.co.jp', 'www.amazon.co.jp')
+                or not canonical_asin or canonical_asin.group(1) != 'B0GKFF3JWQ'
+                or set(page.hidden_asins) != {contract['amazonAsin']}
+                or set(page.page_state_asins) != {contract['amazonAsin']}
+                or len(page.primary_images) != 1 or not title
+                or 'アメニティドーム テントシリーズ' not in title
+                or not any(value in title.casefold() for value in ('snow peak', 'スノーピーク'))
+                or dimensions != {'size_name': contract['amazonSize'],
+                                  'color_name': 'ダークブラウン', 'style_name': 'テント'}):
+            return None
+        return {'sourceKind': 'amazon-primary-product-dom', 'model': contract['model'],
+                'merchantChannel': channel, 'merchantVariant': contract['amazonAsin'],
+                'selectedDimensions': dimensions}
+    if channel == 'rakuten':
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        variant = query.pop('variantId', [])
+        allowed_tracking = {'scid': ['af_pc_etc'], 'sc2id': ['af_101_0_0']}
+        canonical_page = parsed._replace(query='', fragment='').geturl()
+        if (parsed.hostname != 'item.rakuten.co.jp' or parsed.path != contract['rakutenPath']
+                or variant != [contract['rakutenVariantId']]
+                or any(allowed_tracking.get(key) != value for key, value in query.items())
+                or parsed.fragment or page.canonicals != [canonical_page]
+                or page.item_skus != [contract['rakutenSku']]
+                or page.item_gtins != [contract['rakutenGtin13']]
+                or len(page.item_names) != 1):
+            return None
+        title = page.item_names[0]
+        other = 'SD-030' if contract['model'] == 'SD-020' else 'SD-020'
+        if (not model_matches(contract['model'], title) or model_matches(other, title)
+                or contract['amazonSize'] not in title
+                or not any(value in title.casefold() for value in ('snow peak', 'スノーピーク'))):
+            return None
+        return {'sourceKind': 'rakuten-primary-product-dom', 'model': contract['model'],
+                'merchantChannel': channel, 'merchantVariant': contract['rakutenSku'],
+                'gtin13': contract['rakutenGtin13']}
+    return None
+
+
+def _amenity_amazon_source(url):
+    parsed = urlsplit(url)
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    query['th'], query['psc'] = ['1'], ['1']
+    return parsed._replace(query=urlencode(query, doseq=True)).geturl()
+
+
 class Catalog:
     def __init__(self, env, fetcher=None, source_hints=None, source_notices=None):
         self.env, self.fetcher = dict(env), fetcher
@@ -843,6 +1000,8 @@ class Catalog:
         if len({p.get('categoryId') for p in selected}) != 1 or not selected[0].get('categoryId'):
             raise CatalogError('products must share one category')
         existing = self._existing_article_summaries(theme, catalog.get('articles', []), selected)
+        from comparison_illustration import requested as comparison_illustration_requested
+        comparison_requested = comparison_illustration_requested(theme)
         references, images, details = [], [], []
         checked_at = datetime.now(JST).isoformat()
         for product in selected:
@@ -926,7 +1085,8 @@ class Catalog:
                 # read-only headers once; no retry or verification bypass.
                 headers = ({'Accept': 'text/html', 'User-Agent': 'Mozilla/5.0'}
                            if kind == 'manufacturer' and pid in fixed_firepit_ids else None)
-                if apparel_mode and kind == 'purchase' and channel == 'amazon':
+                if ((apparel_mode or comparison_requested and pid in AMENITY_DOME_SOURCES)
+                        and kind == 'purchase' and channel == 'amazon'):
                     headers = {
                         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
                         'Accept-Language': 'ja-JP,ja;q=0.9',
@@ -934,17 +1094,23 @@ class Catalog:
                                        'AppleWebKit/537.36 (KHTML, like Gecko) '
                                        'Chrome/142.0.0.0 Safari/537.36'),
                     }
-                res = self.request(url, headers, allowed_domains=domains if kind == 'manufacturer' else None)
+                request_url = (_amenity_amazon_source(url)
+                               if kind == 'purchase' and channel == 'amazon'
+                               and comparison_requested and pid in AMENITY_DOME_SOURCES else url)
+                res = self.request(request_url, headers,
+                                   allowed_domains=domains if kind == 'manufacturer' else None)
                 if not res['headers'].get('content-type', '').lower().startswith('text/html'):
                     raise CatalogError('HTML required')
                 html = _decode_html(res['body'], res['headers'].get('content-type', ''))
                 parsed = _Page(html)
                 identity = None
                 apparel_binding = None
+                amenity_binding = None
                 if apparel_mode and apparel:
                     apparel_binding = inspect_apparel_page(
                         product, res['url'], html,
-                        product.get('imageUrl') if kind == 'manufacturer' else None,
+                        (product.get('imageUrl') if kind == 'manufacturer'
+                         and not comparison_requested else None),
                         source_role=kind, channel=channel)
                     if (apparel_binding and kind == 'purchase'
                             and apparel_binding.get('imageIdentityMode')):
@@ -955,6 +1121,10 @@ class Catalog:
                 if kind == 'manufacturer':
                     if apparel_mode:
                         identity = 'json-ld-product' if apparel_binding else None
+                    elif comparison_requested and pid in AMENITY_DOME_SOURCES:
+                        amenity_binding = inspect_amenity_official(product, res['url'], html)
+                        if amenity_binding:
+                            identity = amenity_binding['sourceKind']
                     elif pid in fixed_firepit_ids:
                         from primary_firepit import extract_primary
                         primary = extract_primary(product, res['url'], html)
@@ -1035,6 +1205,14 @@ class Catalog:
                 if kind == 'purchase' and apparel_mode:
                     # Apparel never falls back to title/fuzzy merchant identity.
                     match = bool(apparel_binding)
+                elif (kind == 'purchase' and comparison_requested
+                      and pid in AMENITY_DOME_SOURCES):
+                    amenity_binding = inspect_amenity_purchase(
+                        product, res['url'], html, channel)
+                    match = bool(amenity_binding)
+                    if amenity_binding:
+                        identity = amenity_binding['sourceKind']
+                        parsed.amenity_purchase_binding = amenity_binding
                 elif kind == 'purchase' and pid not in fixed_firepit_ids:
                     from merchant_identity import inspect_merchant_identity
                     decision = inspect_merchant_identity(product, model, parsed.title)
@@ -1054,6 +1232,12 @@ class Catalog:
                         reference.update(apparelBinding=public_apparel_binding(apparel_binding))
                         if channel:
                             reference['channel'] = channel
+                    if amenity_binding:
+                        reference['identityBinding'] = amenity_binding
+                    if kind == 'manufacturer' and amenity_binding:
+                        references.append({'productId': pid, 'kind': 'manufacturer-instructions',
+                            'url': amenity_binding['instructionsUrl'], 'checkedAt': checked_at,
+                            'text': 'Official instruction PDF for ' + amenity_binding['model']})
                     references.append(reference)
                     if kind == 'manufacturer' and apparel_binding and apparel_binding.get('manufacturerExcerpt'):
                         excerpt = apparel_binding['manufacturerExcerpt']
@@ -1084,13 +1268,14 @@ class Catalog:
                 image_url = product.get('imageUrl', '')
                 official_specs = {key: value for key, value in specs.items()
                                   if not apparel_mode or not is_merchant_field(key)}
-                hints_complete = bool(model and maker_pages and official_specs and image_url
+                hints_complete = bool(model and maker_pages and official_specs
+                    and (comparison_requested or image_url)
                     and all(isinstance(value, str) and value and any(
                         source_binding(res, parsed, key, value)
                         for res, parsed in maker_pages)
                             for key, value in official_specs.items())
-                    and any(image_url in source_images(res, parsed)
-                            for res, parsed in maker_pages))
+                    and (comparison_requested or any(image_url in source_images(res, parsed)
+                                                     for res, parsed in maker_pages)))
                 if not apparel_mode and not hints_complete and self.env.get('BRAVE_API_KEY'):
                     data = self._json('https://api.search.brave.com/res/v1/web/search?' + urlencode({'q': product['brand'] + ' ' + product['name'] + ' 公式 仕様', 'count': 5}),
                                       {'X-Subscription-Token': self.env['BRAVE_API_KEY'], 'Accept': 'application/json'})
@@ -1146,27 +1331,30 @@ class Catalog:
             image_url = product.get('imageUrl', '')
             identity_source = next((res['url'] for res, parsed in maker_pages + mall_pages
                                     if image_url in source_images(res, parsed)), None)
-            try:
-                res = self.request(image_url)
-                actual_type = _image_type(res['body'])
-                declared_type = res['headers'].get('content-type', '').split(';')[0].lower()
-                verified = bool(identity_source and actual_type and actual_type == declared_type and len(res['body']) >= 32)
-                image = {'productId': pid, 'url': image_url, 'imageURL': image_url, 'finalUrl': res['url'],
-                         'sha256': hashlib.sha256(res['body']).hexdigest(), 'size': len(res['body']),
-                         'contentType': declared_type, 'identitySource': identity_source,
-                         'checkedAt': checked_at, 'verified': verified}
-                if apparel_mode and identity_source:
-                    binding = next((apparel_sources.get(parsed) for source_res, parsed in maker_pages
-                                    if source_res['url'] == identity_source
-                                    and apparel_sources.get(parsed)), None)
-                    if binding:
-                        image['apparelBinding'] = public_apparel_binding(binding)
-                if res['headers'].get('x-catalog-original-content-type') == 'image':
-                    image['declaredContentType'] = 'image'
-                images.append(image)
-                item['images'] = verified
-            except CatalogError:
-                item['issues'].append('image unavailable')
+            if comparison_requested:
+                item['issues'].append('owned comparison illustration requires independent verification')
+            else:
+                try:
+                    res = self.request(image_url)
+                    actual_type = _image_type(res['body'])
+                    declared_type = res['headers'].get('content-type', '').split(';')[0].lower()
+                    verified = bool(identity_source and actual_type and actual_type == declared_type and len(res['body']) >= 32)
+                    image = {'productId': pid, 'url': image_url, 'imageURL': image_url, 'finalUrl': res['url'],
+                             'sha256': hashlib.sha256(res['body']).hexdigest(), 'size': len(res['body']),
+                             'contentType': declared_type, 'identitySource': identity_source,
+                             'checkedAt': checked_at, 'verified': verified}
+                    if apparel_mode and identity_source:
+                        binding = next((apparel_sources.get(parsed) for source_res, parsed in maker_pages
+                                        if source_res['url'] == identity_source
+                                        and apparel_sources.get(parsed)), None)
+                        if binding:
+                            image['apparelBinding'] = public_apparel_binding(binding)
+                    if res['headers'].get('x-catalog-original-content-type') == 'image':
+                        image['declaredContentType'] = 'image'
+                    images.append(image)
+                    item['images'] = verified
+                except CatalogError:
+                    item['issues'].append('image unavailable')
             for channel, field in (('rakuten', 'affiliateUrl'), ('amazon', 'amazonUrl'), ('yahoo', 'yahooUrl')):
                 if not product.get(field):
                     continue
@@ -1186,6 +1374,8 @@ class Catalog:
                             apparel_sources[parsed])
                     if getattr(parsed, 'firepit_purchase_binding', None):
                         item['destinations'][-1]['identityBinding'] = parsed.firepit_purchase_binding
+                    if getattr(parsed, 'amenity_purchase_binding', None):
+                        item['destinations'][-1]['identityBinding'] = parsed.amenity_purchase_binding
                 except CatalogError:
                     item['destinations'].append({'channel': channel, 'verified': False, 'checkedAt': checked_at})
             item['affiliate'] = bool(item['destinations'] and all(d['verified'] for d in item['destinations']))

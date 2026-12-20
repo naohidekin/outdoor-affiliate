@@ -395,6 +395,8 @@ class PostPublicationAudit:
             nonproduct = ids == []
             if nonproduct:
                 validate_nonproduct_bundle(bundle)
+            from comparison_illustration import marker, validate_bundle as validate_comparison_diagram
+            diagram = validate_comparison_diagram(bundle) if marker(article) is not None else None
         except Exception:
             return _result([_check('input', 'failed', 'invalid_publication_binding')])
         digest = hashlib.sha256(content.encode()).hexdigest()
@@ -423,8 +425,12 @@ class PostPublicationAudit:
                 'social_manifest_bound', 'social_manifest_mismatch')
             add('social_metadata', all(source.meta.get(key) == [card.get('url')] for key in ('og:image', 'twitter:image')),
                 'social_metadata_exact', 'social_metadata_mismatch')
+        if diagram:
+            add('comparison_diagram_metadata', all(source.meta.get(key) == [diagram['url']]
+                for key in ('og:image', 'twitter:image')), 'comparison_diagram_metadata_exact',
+                'comparison_diagram_metadata_mismatch')
         # Legacy OG overrides are deliberately not inferred from ordinary product images.
-        for n, product in enumerate(products):
+        for n, product in enumerate(products if diagram is None else []):
             proof = [i for i in images if i.get('productId') == product['id'] and i.get('url') == product.get('imageUrl')]
             add('product_image_binding.' + str(n), len(proof) == 1, 'product_image_bound', 'product_image_proof_missing')
         intentional_absences, invalid_purchase_evidence = _intentional_absences(job, bundle, self.owner_id)
@@ -476,9 +482,10 @@ class PostPublicationAudit:
                 if not budget():
                     raise TimeoutError()
                 browser_bundle = {'article': article, 'products': products, 'images': images}
+                if nonproduct or diagram:
+                    browser_bundle['references'] = bundle['references']
                 if nonproduct:
-                    browser_bundle.update(references=bundle['references'],
-                                          commercialRoute=bundle['commercialRoute'])
+                    browser_bundle['commercialRoute'] = bundle['commercialRoute']
                 observed = self._browser({'url': url, 'html': html, 'bundle': browser_bundle,
                     'intentionalAbsences': intentional_absences,
                     'repo': self.config.get('repo', str(Path(__file__).resolve().parents[2]))},
@@ -560,6 +567,17 @@ class PostPublicationAudit:
                         if primary:
                             observations[-1].update(primaryBinding=public_binding(primary),
                                 primaryResponseSHA256=hashlib.sha256(response['body']).hexdigest())
+                    elif diagram and product.get('id') in ('tent-sp-amenity-dome-2', 'tent-sp-amenity-dome-3'):
+                        from catalog import inspect_amenity_purchase
+                        primary = inspect_amenity_purchase(
+                            product, response['url'], _decode_html(response['body'], kind), channel) if same else None
+                        expected = [ref.get('identityBinding') for ref in bundle['references']
+                                    if ref.get('kind') == 'purchase' and ref.get('productId') == product['id']
+                                    and (ref.get('identityBinding') or {}).get('merchantChannel') == channel]
+                        identity = bool(primary) and expected == [primary]
+                        decision = {'status': 'passed' if identity else 'unverified',
+                                    'reason': 'merchant_selected_variant_verified' if identity
+                                    else 'merchant_selected_variant_unverified'}
                     else:
                         from merchant_identity import inspect_merchant_identity
                         decision = inspect_merchant_identity(product, model, page.title)

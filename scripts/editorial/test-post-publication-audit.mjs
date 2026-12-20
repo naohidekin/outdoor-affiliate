@@ -298,3 +298,53 @@ test('ambiguous missing product container never passes absence from an empty sel
     }
   } finally { await browser.close(); }
 });
+
+test('owned comparison audit requires the assigned product panel for an approved link', async () => {
+  const input = fixture();
+  const sha = data => createHash('sha256').update(data).digest('hex');
+  const article = input.bundle.article;
+  const slug = 'amenity-dome-2-3-sleep-layout';
+  const ids = ['tent-sp-amenity-dome-2', 'tent-sp-amenity-dome-3'];
+  const names = ['アメニティドーム2', 'アメニティドーム3'];
+  const diagramSha = sha(png);
+  const diagram = `https://images.example/storage/v1/object/public/editorial-social-cards/${diagramSha.slice(0, 2)}/${diagramSha}.png`;
+  const evidence = { kind: 'manufacturer-spec', text: 'SD-020 / SD-030', url: 'https://ec.snowpeak.co.jp/item/SNP0125A0645' };
+  const sourceIds = ['public:' + sha(JSON.stringify(evidence)).slice(0, 20)];
+  const at = '2026-12-20T22:00:00+09:00';
+  const products = ids.map((id, index) => ({
+    id, name: names[index], categoryId: 'tent', imageUrl: '', brand: 'snow peak',
+    affiliateUrl: `https://hb.afl.rakuten.co.jp/ichiba/owner/shop${index}`,
+    amazonUrl: `https://www.amazon.co.jp/dp/B01234567${index}?tag=owner-22`,
+  }));
+  Object.assign(article, { id: 'editorial-owned-audit-fixture', slug, categoryId: 'tent', excerpt: 'Checked comparison',
+    createdAt: at, updatedAt: at, status: 'draft', productIds: ids, eyecatch: diagram,
+    generationMeta: { comparisonIllustration: { version: 'owned-comparison-v1', slug, productIds: ids,
+      diagramSha256: diagramSha, links: products.map(p => ({ id: p.id, rakuten: p.affiliateUrl, amazon: p.amazonUrl })) } } });
+  Object.assign(input.bundle, { products, references: [{ ...evidence, checkedAt: at }], images: [{
+    id: 'illustration:' + diagramSha.slice(0, 20), url: diagram, finalUrl: diagram, sha256: diagramSha, size: png.length,
+    role: 'eyecatch', contentType: 'image/png', ownership: 'owned_editorial_illustration',
+    depictsRealProduct: false, width: 1200, height: 630, verified: true,
+    referenceIds: sourceIds, compositionSha256: 'a'.repeat(64), rendererEvidence: {
+      version: 'editorial-illustration-v1', passed: true, evidencePassed: true, networkRequests: 0,
+      pngSha256: diagramSha, bytes: png.length, contentHash: 'a'.repeat(64), sourceIds,
+      sourceReceiptSha256: sha(JSON.stringify([evidence])),
+    },
+  }] });
+  input.url = 'https://camp-gear-lab.com/articles/' + slug;
+  const lead = input.html.split('<details>')[0] + `<img src="${diagram}" alt="図解">`;
+  const panels = (swap) => products.map((p, index) => {
+    const id = ids[swap ? 1 - index : index];
+    return `<div data-merchant-product-id="${id}">${[p.affiliateUrl, p.amazonUrl].map(href =>
+      `<a href="${href}" aria-label="${p.name}の価格・在庫を販売店で確認" target="_blank">購入先</a>`).join('')}</div>`;
+  }).join('');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const swapped of [false, true]) {
+      input.html = lead + panels(swapped) + '</article></main></body></html>';
+      const result = await auditPublicPage(input, { browser, fetcher: async url => ({ body: png, contentType: 'image/png', url }) });
+      assert.equal(result.checks.filter(check => check.reason === 'exact_approved_navigation_intercepted').length, swapped ? 0 : 8,
+        JSON.stringify(result.checks));
+      assert.equal(result.checks.filter(check => check.reason === 'exact_approved_visible_link_missing').length, swapped ? 8 : 0);
+    }
+  } finally { await browser.close(); }
+});

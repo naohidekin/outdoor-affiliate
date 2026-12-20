@@ -240,6 +240,28 @@ class IndependentReviewTests(unittest.TestCase):
     def tearDown(self):
         self.validation.stop()
 
+    def test_owned_diagram_public_projection_is_explicit_and_allowlisted(self):
+        marker = {"version": "owned-comparison-v1", "slug": "safe-slug",
+                  "productIds": ["p1", "p2"], "diagramSha256": "a" * 64,
+                  "links": [{"id": "p1", "rakuten": "https://shop.example/p1",
+                             "amazon": "https://amazon.example/p1"}]}
+        article = review_adapter._article_project({
+            "id": "article", "slug": "safe-slug", "eyecatch": "https://db.example/d.png",
+            "generationMeta": {"comparisonIllustration": marker, "private": "SECRET"}})
+        image = review_adapter._source_project({
+            "id": "illustration:" + "a" * 20, "ownership": "owned_editorial_illustration",
+            "depictsRealProduct": False, "rendererEvidence": {
+                "version": "editorial-illustration-v1", "passed": True,
+                "networkRequests": 0, "contentHash": "b" * 64,
+                "privateRendererPath": "/private/diagram"}}, review_adapter._IMAGE_FIELDS)
+        self.assertEqual(marker, article["generationMeta"]["comparisonIllustration"])
+        self.assertNotIn("private", article["generationMeta"])
+        self.assertEqual("owned_editorial_illustration", image["ownership"])
+        self.assertFalse(image["depictsRealProduct"])
+        self.assertNotIn("privateRendererPath", image["rendererEvidence"])
+        self.assertIn("owned_comparison_diagram_readback_v1", review_adapter.PROMPT)
+        self.assertIn("empty product-photo readback", review_adapter.PROMPT)
+
     def test_one_call_records_pass_and_existing_review_is_cached(self):
         with patch.object(review_adapter.manager_cli, 'call', return_value=response(self.job)) as call:
             first = review_adapter.ensure_review(self.runtime, self.job)

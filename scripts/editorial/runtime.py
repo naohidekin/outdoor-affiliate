@@ -1203,6 +1203,10 @@ class Runtime:
         revision = job.get('kind') == 'article_revision'
         isuka = revision and 'isukaUpdate' in (job.get('revisionContext') or {})
         corrected = 'catalogCorrectionContext' in job
+        import comparison_illustration as comparison
+        diagram = comparison.requested(job['theme']) if isinstance(job.get('theme'), dict) else False
+        if diagram and revision:
+            raise ValueError('comparison_diagram_requires_new_article')
         nonproduct = (not revision and not corrected and job.get('theme', {}).get('productIds') == []
                       and mixed_period(job.get('week')))
         if corrected:
@@ -1288,6 +1292,23 @@ class Runtime:
             gathered['evidence']['ownedIllustrations'] = [image]
         else:
             gathered = self.catalog.gather(job['theme'], context)
+        if diagram and all(gathered.get('checks', {}).get(key) is True for key in ('facts', 'affiliate')):
+            comparison.validate_source(gathered, self.env)
+            from purchase_evidence import require_prewrite_purchase_evidence
+            require_prewrite_purchase_evidence(gathered, datetime.now(JST))
+            if self.social_cards is None:
+                from social_cards import SocialCards
+                self.social_cards = SocialCards(self.config, self.env, self.catalog)
+            image = comparison.build(self.social_cards, job['theme'], gathered['references'])
+            gathered['images'] = [image]
+            gathered['checks']['images'] = True
+            gathered['blocked'] = False
+            gathered['editorialCorrectionInstructions'] = (
+                'Use only the two selected products and the verified first-party facts. Include the comparison '
+                'shortcode and product purchase panels. The runner adds the original editorial diagram. '
+                'Do not insert product photos, an eyecatch URL, or free-form affiliate links. Do not treat '
+                'generic seller options, demo dimensions or nominal kit measurements as actual fit.'
+            )
         gathered['editorialLearnings'] = copy.deepcopy(context.get('editorialLearnings', []))
         from editorial_learning import read_weekly_decision
         decision = read_weekly_decision(self.root, self.clock())
@@ -1394,6 +1415,8 @@ class Runtime:
             bundle['commercialRoute'] = {'status': 'not_applicable',
                                          'reason': 'verified_nonproduct_article',
                                          'verifiedBy': 'deterministic_contract_v1'}
+        if diagram:
+            comparison.bind(bundle, gathered['images'][0])
         if corrected:
             bundle['catalogCorrectionContext'] = copy.deepcopy(correction)
             from catalog_corrections import validate_bundle
@@ -1487,6 +1510,10 @@ class Runtime:
                           for k in ('title', 'slug', 'categoryId', 'productIds')}
                          if revision else None)
         nonproduct = bundle.get('article', {}).get('productIds') == []
+        import comparison_illustration as comparison
+        diagram = comparison.requested(job['theme']) if isinstance(job.get('theme'), dict) else False
+        if diagram:
+            diagram_proof = comparison.validate_bundle(bundle)
         bind_materials_guide_contract(job, gathered, bundle)
         bundle['articleReviewScoring'] = {'version': ARTICLE_SCORING_VERSION}
         scoring_contract = {'version': ARTICLE_SCORING_VERSION,
@@ -1495,7 +1522,7 @@ class Runtime:
         if isuka:
             from revisions import validate_revision_bundle
             validate_revision_bundle(job, bundle, require_presentation=False)
-        if self.config.get('socialCardsEnabled') is True and not nonproduct and not isuka:
+        if self.config.get('socialCardsEnabled') is True and not nonproduct and not isuka and not diagram:
             if self.social_cards is None:
                 from social_cards import SocialCards
                 self.social_cards = SocialCards(self.config, self.env, self.catalog)
@@ -1511,6 +1538,12 @@ class Runtime:
             raise ValueError('article_structure_or_affiliate_failed')
         evidence = gathered.get('checks', {})
         preview = self.renderer(bundle, job)
+        if diagram and not any(
+            isinstance(readback, dict) and readback.get('verified') is True
+            and all(readback.get(field) == diagram_proof[field] for field in ('url', 'sha256', 'size'))
+            for readback in preview.get('imageReadback', [])
+        ):
+            raise ValueError('comparison_diagram_rendered_readback_mismatch')
         if isuka:
             readback = preview.get('imageReadback', [])
             if (not isinstance(readback, list)
@@ -1550,7 +1583,7 @@ class Runtime:
                              if item.get('id') in selected_product_ids],
                 'references': copy.deepcopy(bundle.get('references', [])),
                 'images': [copy.deepcopy(item) for item in bundle.get('images', [])
-                           if item.get('productId') in selected_product_ids],
+                           if diagram or item.get('productId') in selected_product_ids],
             }
             source_sha = fingerprint(verification_source)
             source_path = (self.root / 'article-verification-sources' / job['id'] /

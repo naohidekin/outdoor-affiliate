@@ -7,6 +7,7 @@ import unittest
 
 from ledger import fingerprint
 import article_verification_receipt as proof
+import comparison_illustration as comparison
 import independent_article_review as review_adapter
 
 
@@ -49,6 +50,59 @@ def preview():
                                         "allAnchorsVerified": True}
                                  for name in ("desktop", "mobile")},
             "productPresentation": {name: copy.deepcopy(presentation)
+                                    for name in ("desktop", "mobile")}}
+
+
+def diagram_bundle(slug):
+    product_ids = list(comparison.SCOPE[slug])
+    products = [{"id": pid, "name": "製品" + str(index + 1),
+                 "imageUrl": "https://hidden.example/" + pid + ".jpg",
+                 "price": None, "rating": None, "availability": "unknown",
+                 "affiliateUrl": "https://item.rakuten.co.jp/shop/" + pid,
+                 "amazonUrl": "https://www.amazon.co.jp/dp/" + pid}
+                for index, pid in enumerate(product_ids)]
+    references = [{"kind": "manufacturer", "url": "https://maker.example/" + pid,
+                   "text": "メーカー確認済み " + pid, "productId": pid}
+                  for pid in product_ids]
+    reference_ids, source_sha = comparison.references_binding(references)
+    image_sha = "7" * 64
+    image = {"id": "illustration:" + image_sha[:20],
+             "url": "https://db.example/" + slug + ".png",
+             "finalUrl": "https://db.example/" + slug + ".png",
+             "role": "eyecatch", "ownership": "owned_editorial_illustration",
+             "depictsRealProduct": False, "verified": True, "sha256": image_sha,
+             "size": 1234, "contentType": "image/png", "width": 1200, "height": 630,
+             "referenceIds": reference_ids, "compositionSha256": "8" * 64,
+             "rendererEvidence": {"version": "editorial-illustration-v1", "passed": True,
+                 "evidencePassed": True, "networkRequests": 0, "sourceIds": reference_ids,
+                 "sourceReceiptSha256": source_sha, "pngSha256": image_sha, "bytes": 1234,
+                 "contentHash": "8" * 64}}
+    value = {"article": {"id": "article", "slug": slug, "title": "比較記事",
+                          "content": "比較本文", "productIds": product_ids},
+             "products": products, "images": [image], "references": references}
+    comparison.bind(value, image)
+    return value
+
+
+def diagram_preview(value):
+    presentations = [{"productId": item["id"], "componentCount": 1,
+                      "priceInput": item["price"], "ratingInput": item["rating"],
+                      "availabilityInput": item["availability"],
+                      "merchantCheckDisplayed": True, "zeroPriceDisplayed": False,
+                      "ratingClaimDisplayed": False, "availabilityClaimDisplayed": False}
+                     for item in value["products"]]
+    clicks = [{"productId": item["id"], "store": channel, "href": item[field],
+               "placement": "product_card"}
+              for item in value["products"]
+              for channel, field in (("rakuten", "affiliateUrl"), ("amazon", "amazonUrl"))]
+    image = value["images"][0]
+    return {"passed": True, "status": "passed", "failures": [],
+            "clicksVerified": {name: copy.deepcopy(clicks) for name in ("desktop", "mobile")},
+            "imageReadback": [{"url": image["url"], "sha256": image["sha256"],
+                               "size": image["size"], "verified": True}],
+            "viewportEvidence": {name: {"internalLinks": [], "allAnchorsVerified": True}
+                                 for name in ("desktop", "mobile")},
+            "productPresentation": {name: copy.deepcopy(presentations)
                                     for name in ("desktop", "mobile")}}
 
 
@@ -265,6 +319,63 @@ class ReceiptTests(unittest.TestCase):
                 path = Path(folder) / "source.json"; sha = proof.write_source_once(path, source)
                 with self.subTest(kind=kind), self.assertRaises(ValueError):
                     proof.load_source(path, sha, value)
+
+    def test_owned_comparison_diagram_has_distinct_readback_for_exact_two_slugs(self):
+        for slug in comparison.SCOPE:
+            value = diagram_bundle(slug)
+            receipt = proof.build({"id": "job"}, value,
+                {"checks": {"facts": True, "images": True, "affiliate": True}},
+                diagram_preview(value), {"passed": True, "risks": []}, {"passed": True},
+                {"source": "bound"}, Request())
+            with self.subTest(slug=slug):
+                self.assertEqual([], receipt["checks"]["images"]["readback"])
+                diagram = receipt["checks"]["images"]["ownedDiagram"]
+                self.assertEqual(proof.OWNED_DIAGRAM_KIND, diagram["kind"])
+                self.assertEqual(list(comparison.SCOPE[slug]), diagram["productIds"])
+                self.assertTrue(all("imageSha256" not in item
+                                    and "imageUrlSha256" not in item
+                                    for item in receipt["productBindings"]))
+                projected = proof.projection(receipt, "job", fingerprint(value))
+                self.assertEqual(receipt["checks"]["images"],
+                                 proof.expand_images_projection(projected["checks"]["images"]))
+                self.assertEqual(4, len(receipt["checks"]["affiliate"]["viewports"]["desktop"]["bindings"]))
+
+                changed = copy.deepcopy(receipt)
+                changed["checks"]["images"]["ownedDiagram"]["productIds"].reverse()
+                with self.assertRaisesRegex(ValueError, "owned_diagram_readback"):
+                    proof.validate(changed, "job", changed["revision"])
+                changed = copy.deepcopy(receipt)
+                changed["productBindings"][0]["channels"].remove("amazon")
+                with self.assertRaisesRegex(ValueError, "product_bindings"):
+                    proof.validate(changed, "job", changed["revision"])
+
+    def test_owned_diagram_source_revalidation_binds_marker_and_full_image(self):
+        value = diagram_bundle(next(iter(comparison.SCOPE)))
+        bound = {"products": copy.deepcopy(value["products"]),
+                 "references": copy.deepcopy(value["references"]),
+                 "images": copy.deepcopy(value["images"])}
+        normalized = copy.deepcopy(bound)
+        normalized["images"] = []
+        source = {**copy.deepcopy(bound), "normalizedSource": normalized}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "source.json"
+            sha = proof.write_source_once(path, source)
+            self.assertEqual(source, proof.load_source(path, sha, value))
+            changed = copy.deepcopy(value)
+            changed["images"][0]["rendererEvidence"]["networkRequests"] = 1
+            with self.assertRaises(ValueError):
+                proof.load_source(path, sha, changed)
+
+    def test_owned_diagram_never_accepts_product_photo_or_missing_diagram_readback(self):
+        value = diagram_bundle(next(iter(comparison.SCOPE)))
+        candidate = diagram_preview(value)
+        candidate["imageReadback"] = [{"url": product["imageUrl"], "sha256": "9" * 64,
+                                       "size": 99, "verified": True}
+                                      for product in value["products"]]
+        with self.assertRaisesRegex(ValueError, "owned_diagram_readback"):
+            proof.build({"id": "job"}, value,
+                {"checks": {"facts": True, "images": True, "affiliate": True}}, candidate,
+                {"passed": True, "risks": []}, {"passed": True}, {}, Request())
 
     def test_eleven_products_keep_full_private_and_public_projection_within_caps(self):
         value = bundle(); value["article"]["content"] = (

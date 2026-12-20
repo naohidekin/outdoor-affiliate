@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { childEnvironment } from './render-preview.mjs';
-import { validateNonproductBundle } from './publish.mjs';
+import { validateBundle, validateNonproductBundle } from './publish.mjs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
@@ -142,6 +142,8 @@ export async function auditPublicPage(input, { browser: suppliedBrowser, fetcher
       validateNonproductBundle(bundle);
       nonproduct = true;
     }
+    const comparisonDiagram = bundle.article.generationMeta?.comparisonIllustration;
+    if (comparisonDiagram) validateBundle(bundle);
     const intentionalAbsences = input.intentionalAbsences ?? [];
     if (!Array.isArray(intentionalAbsences)) throw new Error();
     const absenceKeys = new Set();
@@ -351,13 +353,27 @@ export async function auditPublicPage(input, { browser: suppliedBrowser, fetcher
           checks.push(check(`${name}.merchant`, contentEvidence.commercialLinks === 0 ? 'not_applicable' : 'failed',
             contentEvidence.commercialLinks === 0 ? 'verified_nonproduct_article' : 'commercial_link_present'));
         }
-        for (const [i, product] of bundle.products.entries()) {
-          const wanted = variants(product.imageUrl);
-          const shown = imageState.sources.some(source => {
+        if (comparisonDiagram) {
+          const wanted = variants(bundle.article.eyecatch);
+          const present = imageState.sources.map(source => {
             const u = new URL(source, origin);
-            return wanted.includes(u.pathname === '/_next/image' && u.origin === origin ? new URL(u.searchParams.get('url'), origin).href : source);
+            return u.pathname === '/_next/image' && u.origin === origin ? new URL(u.searchParams.get('url'), origin).href : source;
           });
-          add(`product_image.${i}`, shown, 'approved_product_image_rendered', 'approved_product_image_not_rendered');
+          add('eyecatch', present.filter(source => wanted.includes(source)).length === 1,
+            'owned_eyecatch_rendered', 'owned_eyecatch_missing_or_hidden');
+          const photos = bundle.products.flatMap(product => variants(product.imageUrl));
+          add('product_photos', !present.some(source => photos.includes(source)),
+            'no_product_photos_rendered', 'product_photo_present');
+        }
+        for (const [i, product] of bundle.products.entries()) {
+          if (!comparisonDiagram) {
+            const wanted = variants(product.imageUrl);
+            const shown = imageState.sources.some(source => {
+              const u = new URL(source, origin);
+              return wanted.includes(u.pathname === '/_next/image' && u.origin === origin ? new URL(u.searchParams.get('url'), origin).href : source);
+            });
+            add(`product_image.${i}`, shown, 'approved_product_image_rendered', 'approved_product_image_not_rendered');
+          }
           for (const [store, href] of [['rakuten', product.affiliateUrl], ['amazon', product.amazonUrl]]) {
             if (!href) {
               if (!intentionalAbsences.some(a => a.productIndex === i && a.productId === product.id && a.channel === store))
@@ -367,7 +383,15 @@ export async function auditPublicPage(input, { browser: suppliedBrowser, fetcher
             const links = article.locator('a');
             let visible = null;
             for (const link of await links.all()) {
-              if (await link.getAttribute('href') === href && await link.isVisible()) { visible = link; break; }
+              if (await link.getAttribute('href') !== href || !await link.isVisible()) continue;
+              if (comparisonDiagram) {
+                const label = await link.getAttribute('aria-label');
+                const panelId = await link.evaluate(element =>
+                  element.closest('[data-merchant-product-id]')?.getAttribute('data-merchant-product-id'));
+                if (panelId !== product.id || !label?.startsWith(`${product.name}の価格・在庫を`)) continue;
+              }
+              visible = link;
+              break;
             }
             if (!visible) { add(`click.${i}.${store}`, false, '', 'exact_approved_visible_link_missing'); continue; }
             const before = navigations.length;

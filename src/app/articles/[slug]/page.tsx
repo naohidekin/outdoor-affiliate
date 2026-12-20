@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import type { Article, Product } from "@/lib/types";
 import { articleImageMetadata } from "@/lib/articleImageMetadata";
 import { createHash } from "node:crypto";
 import { toJsonLd } from "@/lib/jsonld";
@@ -44,6 +45,54 @@ import { detectAffiliateStore } from "@/lib/trackAffiliateClick";
 import { ChevronDown, ShoppingBag } from "lucide-react";
 
 export const revalidate = 21600; // ISR: 6時間（Egress削減・2026-07-24）
+
+const OWNED_COMPARISON_TARGETS: Record<string, readonly string[]> = {
+  "amenity-dome-2-3-sleep-layout": ["tent-sp-amenity-dome-2", "tent-sp-amenity-dome-3"],
+  "montbell-alpine-vs-light-alpine-down-parka": ["apparel-montbell-1101708", "apparel-montbell-1101606"],
+};
+
+type ComparisonIllustration = {
+  version: string;
+  slug: string;
+  productIds: string[];
+  diagramSha256: string;
+  links: { id: string; rakuten: string; amazon: string }[];
+};
+
+function ownedComparisonMarker(article: Article, products: Product[]): ComparisonIllustration | null {
+  const generationMeta = article.generationMeta as (Article["generationMeta"] & { comparisonIllustration?: unknown }) | undefined;
+  const raw = generationMeta?.comparisonIllustration;
+  if (raw === undefined) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("invalid comparison illustration marker");
+  const marker = raw as ComparisonIllustration;
+  const expectedIds = OWNED_COMPARISON_TARGETS[article.slug];
+  const exactKeys = (value: object, expected: string[]) =>
+    JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...expected].sort());
+  if (!expectedIds || !exactKeys(marker, ["version", "slug", "productIds", "diagramSha256", "links"]) ||
+      marker.version !== "owned-comparison-v1" || marker.slug !== article.slug ||
+      !/^[a-f0-9]{64}$/.test(marker.diagramSha256) ||
+      JSON.stringify(marker.productIds) !== JSON.stringify(expectedIds) ||
+      JSON.stringify(article.productIds) !== JSON.stringify(expectedIds) || !Array.isArray(marker.links) ||
+      marker.links.length !== expectedIds.length || products.length !== expectedIds.length) {
+    throw new Error("invalid comparison illustration marker");
+  }
+  const productById = new Map(products.map((product) => [product.id, product]));
+  for (const [index, id] of expectedIds.entries()) {
+    const link = marker.links[index];
+    const product = productById.get(id);
+    if (!product || !link || typeof link !== "object" || !exactKeys(link, ["id", "rakuten", "amazon"]) ||
+        link.id !== id || link.rakuten !== product.affiliateUrl || link.amazon !== product.amazonUrl) {
+      throw new Error("invalid comparison illustration marker");
+    }
+  }
+  return marker;
+}
+
+export function articleProductsForRendering(article: Article, products: Product[]): Product[] {
+  return ownedComparisonMarker(article, products)
+    ? products.map((product) => ({ ...product, imageUrl: "" }))
+    : products;
+}
 
 // 下書きプレビューは searchParams ではなく Draft Mode（__prerender_bypass Cookie）で行う。
 // searchParams はリクエスト時APIのため、参照するだけでページが動的レンダリングに落ち、
@@ -119,13 +168,17 @@ export default async function ArticlePage({
   if (article.status !== "published" && !isPreview) notFound();
   const isPegGuide = article.slug === PEG_GUIDE_SLUG;
 
-  const [categories, category, products, allArticles, trackingProducts] = await Promise.all([
+  const [categories, category, storedProducts, allArticles, trackingProducts] = await Promise.all([
     getPublicCategories(),
     getCategoryById(article.categoryId),
     getProductsByIds(isPegGuide ? [] : article.productIds),
     getPublishedArticlesList(),
     getTrackingProducts().catch(() => []), // Analytics lookup must not prevent article rendering.
   ]);
+  // The shared product catalog remains untouched. Only a revision-bound owned
+  // comparison article receives image-free clones for its cards and schemas.
+  const products = articleProductsForRendering(article, storedProducts);
+  const comparisonIllustration = ownedComparisonMarker(article, storedProducts);
   const nextReads = getNextReads(article, allArticles);
   const gearGuide = getAvailableGearGuides(allArticles).find((guide) =>
     (guide.categoryIds as readonly string[]).includes(article.categoryId));
@@ -351,6 +404,8 @@ export default async function ArticlePage({
         <article
           className="article-page max-w-4xl mx-auto px-5 sm:px-6 pt-6 sm:pt-10 pb-12"
           data-review-content-sha256={createHash("sha256").update(article.content, "utf8").digest("hex")}
+          data-owned-comparison-illustration={comparisonIllustration?.version}
+          data-comparison-diagram-sha256={comparisonIllustration?.diagramSha256}
         >
           {/* Breadcrumb */}
           <nav className="text-sm text-slate-500 mb-6" aria-label="パンくず">

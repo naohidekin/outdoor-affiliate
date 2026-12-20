@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { bundleHash, articleRow, productRow, execute, verifyPublicHTML, validateBundle, parseArguments, loadEnv, productionDependencies, trackDatabaseMutationBoundary } from './publish.mjs';
+import { bundleHash, articleRow, productRow, execute, verifyApprovedImages, verifyPublicHTML, validateBundle, validateComparisonIllustrationBundle, parseArguments, loadEnv, productionDependencies, trackDatabaseMutationBoundary } from './publish.mjs';
 import { withPublicationLock } from '../seo/article-guard.mjs';
 
 function bundle() {
@@ -33,6 +33,21 @@ function harness(b = bundle()) {
 function approval(revision) { return { revision, approverId: 'U-owner', evidence: { event: 'trusted-ledger-event' } }; }
 function pythonContractFixture(kind) {
   const result = spawnSync('python3', ['-B', 'scripts/editorial/nonproduct_contract_fixture.py', ...(kind ? [kind] : [])], {
+    encoding: 'utf8', env: { PATH: process.env.PATH || '/usr/bin:/bin', PYTHONPATH: 'scripts/editorial', TZ: 'Asia/Tokyo' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+function pythonComparisonFixture() {
+  const code = `import json
+from test_comparison_illustration import ComparisonIllustrationTests
+from comparison_illustration import bind
+case=ComparisonIllustrationTests(); case.setUp()
+case.bundle['article'].update(id='editorial-python-comparison',title='Python comparison',categoryId='tent',content='## 比較\\n{{comparison:' + ','.join(case.ids) + '}}',excerpt='fixture',status='draft',createdAt='2026-12-20T12:00:00+09:00',updatedAt='2026-12-20T12:00:00+09:00',publishedAt=None)
+for i,p in enumerate(case.bundle['products']): p.update(name='製品'+str(i+1),brand='Maker',categoryId='tent',specs={},imageUrl='https://images.example/'+p['id']+'.png')
+bind(case.bundle,case.proof)
+print(json.dumps(case.bundle,ensure_ascii=False))`;
+  const result = spawnSync('python3', ['-B', '-c', code], {
     encoding: 'utf8', env: { PATH: process.env.PATH || '/usr/bin:/bin', PYTHONPATH: 'scripts/editorial', TZ: 'Asia/Tokyo' },
   });
   assert.equal(result.status, 0, result.stderr);
@@ -80,6 +95,42 @@ function canonical(value) {
 function canonicalHash(value) {
   return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 }
+function comparisonBundle(slug = 'amenity-dome-2-3-sleep-layout') {
+  const targets = {
+    'amenity-dome-2-3-sleep-layout': ['tent-sp-amenity-dome-2', 'tent-sp-amenity-dome-3'],
+    'montbell-alpine-vs-light-alpine-down-parka': ['apparel-montbell-1101708', 'apparel-montbell-1101606'],
+  };
+  const ids = targets[slug], imageHash = createHash('sha256').update('approved-image-bytes').digest('hex');
+  const projection = { id: 'maker-reference-1', productId: ids[0], kind: 'manufacturer-spec',
+    url: 'https://maker.example/products/comparison', text: '2製品の仕様を確認しました。' };
+  const sourceId = `public:${canonicalHash(projection).slice(0, 20)}`;
+  const sourceReceiptSha256 = canonicalHash([projection]);
+  const products = ids.map((id, index) => ({ id, name: `製品${index + 1}`, brand: 'Maker', categoryId: 'tent', specs: { model: id },
+    imageUrl: `https://img.example/${id}.jpg`, affiliateUrl: `https://item.rakuten.co.jp/shop/${id}/`,
+    amazonUrl: `https://www.amazon.co.jp/dp/TEST00000${index + 1}/?tag=camp78-22` }));
+  const url = `https://db.example/storage/v1/object/public/editorial-social-cards/${imageHash.slice(0, 2)}/${imageHash}.png`;
+  return { article: { id: 'editorial-owned-comparison', slug, title: '2製品を図解で比較', categoryId: 'tent',
+      content: `## 比較\n{{comparison:${ids.join(',')}}}`, excerpt: '比較記事', author: 'ギア男', productIds: [...ids],
+      status: 'draft', createdAt: '2026-12-20T12:00:00+09:00', updatedAt: '2026-12-20T12:00:00+09:00', publishedAt: null,
+      eyecatch: url, generationMeta: { comparisonIllustration: { version: 'owned-comparison-v1', slug, productIds: [...ids],
+        diagramSha256: imageHash, links: products.map(product => ({ id: product.id, rakuten: product.affiliateUrl, amazon: product.amazonUrl })) } } },
+    products, references: [{ ...projection, checkedAt: '2026-12-20T11:00:00+09:00' }],
+    images: [{ id: `illustration:${imageHash.slice(0, 20)}`, role: 'eyecatch', ownership: 'owned_editorial_illustration',
+      depictsRealProduct: false, referenceIds: [sourceId], compositionSha256: 'c'.repeat(64), url, finalUrl: url,
+      sha256: imageHash, size: 20, contentType: 'image/png', width: 1200, height: 630, verified: true,
+      checkedAt: '2026-12-20T11:05:00+09:00', rendererEvidence: { passed: true, evidencePassed: true,
+        version: 'editorial-illustration-v1', width: 1200, height: 630, pngSha256: imageHash, bytes: 20,
+        contentHash: 'c'.repeat(64), sourceIds: [sourceId], sourceReceiptSha256, networkRequests: 0 } }] };
+}
+
+function comparisonHtml(bundle, extra = '') {
+  const marker = bundle.article.generationMeta.comparisonIllustration;
+  return `<main><article data-review-content-sha256="${bundleHash(bundle.article.content, { contentOnly: true })}" ` +
+    `data-owned-comparison-illustration="${marker.version}" data-comparison-diagram-sha256="${marker.diagramSha256}">` +
+    `<h1>${bundle.article.title}</h1><img src="${bundle.article.eyecatch}">` +
+    marker.links.flatMap(link => [`<a rel="sponsored" href="${link.rakuten}">楽天</a>`,
+      `<a rel="sponsored" href="${link.amazon}">Amazon</a>`]).join('') + extra + '</article></main>';
+}
 function bindNonproductReference(bundle, { id, url, scope, excerpt }) {
   const reference = { id, kind: 'public-primary', url, canonicalUrl: url, title: id.slice('public:'.length), excerpt,
     claimScope: scope, scope, checkedAt: '2026-11-20T10:00:00+09:00', httpStatus: 200,
@@ -100,6 +151,62 @@ function nonproductHtml(b, extra = '') {
   return `<main><article data-review-content-sha256="${bundleHash(b.article.content, { contentOnly: true })}"><h1>${b.article.title}</h1>` +
     `<img src="${b.article.eyecatch}"><p>汚れを落とし、十分に乾かします。</p><a href="/categories/tent">テントの記事一覧</a>${extra}</article></main>`;
 }
+
+test('owned comparison accepts only the two ordered targets and one photo-free bound diagram', async () => {
+  for (const slug of ['amenity-dome-2-3-sleep-layout', 'montbell-alpine-vs-light-alpine-down-parka']) {
+    const good = comparisonBundle(slug);
+    assert.doesNotThrow(() => validateBundle(good));
+    const contract = validateComparisonIllustrationBundle(good);
+    assert.deepEqual(contract.marker.productIds, good.products.map(product => product.id));
+    assert.equal(good.images.length, 1);
+    assert.equal(good.images[0].depictsRealProduct, false);
+    assert.ok(good.products.every(product => product.imageUrl));
+    assert.ok(good.images.every(image => !('productId' in image)));
+    assert.equal(verifyPublicHTML(comparisonHtml(good), good), true);
+    let reads = 0;
+    await verifyApprovedImages(good, async url => {
+      reads++;
+      assert.equal(url, good.article.eyecatch);
+      return { sha256: good.images[0].sha256, size: good.images[0].size, contentType: 'image/png' };
+    });
+    assert.equal(reads, 1);
+  }
+});
+
+test('actual Python comparison fixture passes the Node contract without adding a top-level source receipt', () => {
+  const fixture = pythonComparisonFixture();
+  assert.equal('sourceReceiptSha256' in fixture.images[0], false);
+  assert.equal(fixture.references[0].kind, 'manufacturer-spec');
+  assert.doesNotThrow(() => validateBundle(fixture));
+  assert.equal(validateComparisonIllustrationBundle(fixture).sourceReceiptSha256,
+    fixture.images[0].rendererEvidence.sourceReceiptSha256);
+});
+
+test('owned comparison rejects marker, reference, proof, product-photo and public CTA drift', () => {
+  const good = comparisonBundle();
+  const mutations = [
+    bundle => { bundle.article.slug = 'other-comparison'; bundle.article.generationMeta.comparisonIllustration.slug = 'other-comparison'; },
+    bundle => { bundle.article.productIds.reverse(); bundle.article.generationMeta.comparisonIllustration.productIds.reverse(); bundle.products.reverse(); bundle.article.generationMeta.comparisonIllustration.links.reverse(); },
+    bundle => { bundle.article.generationMeta.comparisonIllustration.links[0].rakuten += '?forged=1'; },
+    bundle => { bundle.references[0].excerpt = '差し替え'; },
+    bundle => { bundle.images[0].referenceIds = ['public:forged']; bundle.images[0].rendererEvidence.sourceIds = ['public:forged']; },
+    bundle => { bundle.images[0].rendererEvidence.sourceReceiptSha256 = '0'.repeat(64); },
+    bundle => { bundle.images[0].compositionSha256 = 'd'.repeat(64); },
+    bundle => { delete bundle.images[0].finalUrl; },
+    bundle => { bundle.article.content += '\n![product](https://images.example/product.png)'; },
+    bundle => { bundle.images[0].depictsRealProduct = true; },
+    bundle => { bundle.images.push({ ...bundle.images[0], productId: bundle.products[0].id }); },
+  ];
+  for (const mutate of mutations) {
+    const forged = structuredClone(good); mutate(forged);
+    assert.throws(() => validateBundle(forged));
+  }
+  assert.equal(verifyPublicHTML(comparisonHtml(good, `<img src="${good.products[0].imageUrl}">`), good), false);
+  const missingCta = comparisonHtml(good).replace(`<a rel="sponsored" href="${good.article.generationMeta.comparisonIllustration.links[0].amazon}">Amazon</a>`, '');
+  assert.equal(verifyPublicHTML(missingCta, good), false);
+  const missingMarker = comparisonHtml(good).replace('data-owned-comparison-illustration="owned-comparison-v1"', '');
+  assert.equal(verifyPublicHTML(missingMarker, good), false);
+});
 
 test('strict nonproduct contract is the only zero-product route and rejects provenance forgeries', () => {
   const good = nonproductBundle();

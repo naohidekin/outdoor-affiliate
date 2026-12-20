@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { templateHashes, captureInheritedAdvice, assertTemplateFiles, medicalAdviceKind } from './template-context.mjs';
-import { isStrictNonproductBundle, validateNonproductBundle } from './publish.mjs';
+import { isOwnedComparisonBundle, isStrictNonproductBundle, validateComparisonIllustrationBundle, validateNonproductBundle, verifyPublicHTML } from './publish.mjs';
 
 export function childEnvironment(home, inherited = process.env) {
   // An allowlist, not a blacklist: no Supabase, NEXT_PUBLIC_*, NODE_OPTIONS,
@@ -38,6 +38,9 @@ export function validateInput(input) {
     throw new Error('product IDs must be unique nonempty strings');
   for (const id of a.productIds) if (!ids.includes(id)) throw new Error(`missing product: ${id}`);
   if (a.productIds.length === 0 || bundle.products.length === 0) validateNonproductBundle(bundle);
+  if (a.generationMeta?.comparisonIllustration !== undefined ||
+      ['amenity-dome-2-3-sleep-layout', 'montbell-alpine-vs-light-alpine-down-parka'].includes(a.slug))
+    validateComparisonIllustrationBundle(bundle);
   // Missing custom-tag IDs otherwise disappear silently in ArticleContent.
   for (const match of a.content.matchAll(/\{\{(product|comparison|ranking|price):([^}]+)\}\}/g))
     for (const id of match[2].split(',').map(x => x.trim()))
@@ -137,6 +140,8 @@ export async function prepareApp(input, app, modules) {
   const zeroProductRoute = bundle.article?.productIds?.length === 0 || bundle.products?.length === 0;
   if (zeroProductRoute) validateNonproductBundle(bundle);
   const nonproductProof = zeroProductRoute ? bundle.images[0] : null;
+  const comparisonProof = isOwnedComparisonBundle(bundle) ? validateComparisonIllustrationBundle(bundle).image : null;
+  const ownedProof = nonproductProof || comparisonProof;
   for (const dir of ['components', 'lib']) await copyTree(path.join(repo, 'src', dir), path.join(app, 'src', dir));
   await copyTree(path.join(repo, 'src/app/articles'), path.join(app, 'src/app/articles'));
   // Only page sources: no production API routes, middleware, instrumentation,
@@ -162,9 +167,9 @@ export default function Layout({children}:{children:React.ReactNode}) { return <
     if (!image.path) continue;
     const ext = path.extname(image.path).toLowerCase();
     if (!['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.svg'].includes(ext)) throw new Error('unsupported local image');
-    const name = nonproductProof ? `editorial-proof-${nonproductProof.sha256}.png` : `editorial-candidate-${i}${ext}`;
-    if (nonproductProof) {
-      if (image !== nonproductProof || ext !== '.png') throw new Error('nonproduct image replacement rejected');
+    const name = ownedProof ? `editorial-proof-${ownedProof.sha256}.png` : `editorial-candidate-${i}${ext}`;
+    if (ownedProof) {
+      if (image !== ownedProof || ext !== '.png') throw new Error('owned image replacement rejected');
       const bytes = await fs.readFile(path.resolve(image.path));
       const detected = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png' : null;
       if (image.sha256 !== imageHash(bytes) || image.size !== bytes.length || image.contentType !== detected)
@@ -174,7 +179,7 @@ export default function Layout({children}:{children:React.ReactNode}) { return <
     const url = `/${name}`;
     const product = products.find(p => p.id === image.productId);
     if (product) product.imageUrl = url;
-    if (nonproductProof ? image === nonproductProof : image.role === 'eyecatch' || image.path === article.eyecatch) article.eyecatch = url;
+    if (ownedProof ? image === ownedProof : image.role === 'eyecatch' || image.path === article.eyecatch) article.eyecatch = url;
     if (image.url) article.content = article.content.split(image.url).join(url);
   }
   for (const [file, value] of Object.entries({ articles: [article], products, categories }))
@@ -243,7 +248,9 @@ export async function fetchPublicImage(url) {
 
 function imageRequestMap(bundle) {
   const map = new Map();
-  const sources = [...bundle.products.map(p => p.imageUrl), bundle.article.eyecatch, ...(bundle.images || []).map(i => i.url)];
+  const sources = isOwnedComparisonBundle(bundle)
+    ? [bundle.article.eyecatch, ...(bundle.images || []).map(i => i.url)]
+    : [...bundle.products.map(p => p.imageUrl), bundle.article.eyecatch, ...(bundle.images || []).map(i => i.url)];
   for (const source of sources.filter(u => typeof u === 'string' && u.startsWith('https://'))) {
     map.set(new URL(source).href, source);
     // Mirror the existing imageSize utility, but serve original approved bytes
@@ -475,6 +482,35 @@ async function inspectViewport(browser, origin, input, name, width, result, imag
       if (!ownedEyecatchRendered) result.failures.push(`${name}: owned eyecatch not rendered`);
       if (observations.sponsoredCtaCount !== 0) result.failures.push(`${name}: commercial link present on nonproduct route`);
     }
+    if (isOwnedComparisonBundle(input.bundle)) {
+      const { marker, image: proof } = validateComparisonIllustrationBundle(input.bundle);
+      const imageSources = await page.locator('main article img').evaluateAll(images => images.filter(i => i.getClientRects().length && i.complete && i.naturalWidth > 0)
+        .map(i => i.currentSrc || i.src));
+      const normalizeImage = source => {
+        const url = new URL(source, origin);
+        if (url.origin === origin && url.pathname === '/_next/image') return new URL(url.searchParams.get('url'), origin).href;
+        return url.href;
+      };
+      const stagedProof = new URL(`/editorial-proof-${proof.sha256}.png`, origin).href;
+      const normalizedImages = imageSources.map(normalizeImage);
+      const ownedEyecatchRendered = normalizedImages.some(source => source === proof.url || source === stagedProof);
+      const productImagesRendered = input.bundle.products.filter(product => product.imageUrl).filter(product => {
+        try { return normalizedImages.includes(new URL(product.imageUrl, origin).href); } catch { return true; }
+      }).map(product => product.id);
+      const imageReadback = { id: proof.id, role: 'eyecatch', url: proof.url, sha256: proof.sha256,
+        size: proof.size, contentType: proof.contentType, verified: ownedEyecatchRendered && productImagesRendered.length === 0 };
+      const publicHtmlVerified = proof.path ? null : verifyPublicHTML(await page.content(), input.bundle);
+      result.viewportEvidence[name].ownedEyecatchRendered = ownedEyecatchRendered;
+      result.viewportEvidence[name].productImagesRendered = productImagesRendered;
+      result.viewportEvidence[name].comparisonMarker = marker;
+      result.viewportEvidence[name].imageReadback = imageReadback;
+      result.viewportEvidence[name].publicHtmlVerified = publicHtmlVerified;
+      result.eyecatchReadback[name] = imageReadback;
+      if (!ownedEyecatchRendered) result.failures.push(`${name}: owned comparison eyecatch not rendered`);
+      if (productImagesRendered.length) result.failures.push(`${name}: product image rendered`);
+      if (publicHtmlVerified === false) result.failures.push(`${name}: public HTML comparison verification failed`);
+    }
+    result.viewportEvidence[name].ctaReadback = checked.map(item => ({ ...item, verified: true }));
     result.clicksVerified[name] = checked;
     result.failures.push(...errors.map(e => `${name}: browser error: ${e}`));
   } finally { await context.close(); }
@@ -482,7 +518,8 @@ async function inspectViewport(browser, origin, input, name, width, result, imag
 
 export async function renderPreview(raw, { imageFetcher = fetchPublicImage } = {}) {
   const result = { passed: false, desktop: null, mobile: null, failures: [], clicksVerified: { desktop: [], mobile: [] }, status: 'failed',
-    imageReadback: [], sponsoredCtaCount: { desktop: 0, mobile: 0 }, viewportEvidence: {}, productPresentation: {}, allAnchorsVerified: false };
+    imageReadback: [], eyecatchReadback: { desktop: null, mobile: null }, sponsoredCtaCount: { desktop: 0, mobile: 0 },
+    viewportEvidence: {}, productPresentation: {}, allAnchorsVerified: false };
   let temp, server, browser;
   try {
     const input = validateInput(raw);

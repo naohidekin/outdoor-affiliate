@@ -21,6 +21,21 @@ function pythonContractFixture(kind) {
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
+function pythonComparisonFixture(outputDir = '/tmp/privateoutput') {
+  const code = `import json
+from test_comparison_illustration import ComparisonIllustrationTests
+from comparison_illustration import bind
+case=ComparisonIllustrationTests(); case.setUp()
+case.bundle['article'].update(id='preview-python-comparison',title='Python comparison',categoryId='tent',content='## 比較\\n{{comparison:' + ','.join(case.ids) + '}}',excerpt='fixture',status='draft',createdAt='2026-12-20T12:00:00+09:00',updatedAt='2026-12-20T12:00:00+09:00',publishedAt=None,faqs=[])
+for i,p in enumerate(case.bundle['products']): p.update(name='製品'+str(i+1),brand='Maker',price=0,rating=0,categoryId='tent',specs={},description='',imageUrl='https://images.example/'+p['id']+'.png',createdAt='2026-12-20T12:00:00+09:00',updatedAt='2026-12-20T12:00:00+09:00')
+bind(case.bundle,case.proof)
+print(json.dumps(case.bundle,ensure_ascii=False))`;
+  const result = spawnSync('python3', ['-B', '-c', code], {
+    cwd: repo, encoding: 'utf8', env: { PATH: process.env.PATH || '/usr/bin:/bin', PYTHONPATH: 'scripts/editorial', TZ: 'Asia/Tokyo' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return { repo, outputDir, bundle: JSON.parse(result.stdout) };
+}
 function request(outputDir = '/tmp/privateoutput') {
   return { repo, outputDir, bundle: {
     article: { id: 'preview-a1', slug: 'editorial-preview-test', title: '検証用のテント比較', categoryId: 'tent',
@@ -61,6 +76,39 @@ function nonproductRequest(outputDir = '/tmp/privateoutput') {
   return input;
 }
 
+function comparisonRequest(outputDir = '/tmp/privateoutput', slug = 'amenity-dome-2-3-sleep-layout') {
+  const targets = {
+    'amenity-dome-2-3-sleep-layout': ['tent-sp-amenity-dome-2', 'tent-sp-amenity-dome-3'],
+    'montbell-alpine-vs-light-alpine-down-parka': ['apparel-montbell-1101708', 'apparel-montbell-1101606'],
+  };
+  const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
+  const hash = value => createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
+  const ids = targets[slug], imageHash = digest(imageBytes);
+  const projection = { id: 'maker-reference-1', productId: ids[0], kind: 'manufacturer-spec',
+    url: 'https://maker.example/products/comparison', text: '2製品の仕様を確認しました。' };
+  const sourceId = `public:${hash(projection).slice(0, 20)}`, sourceReceiptSha256 = hash([projection]);
+  const products = ids.map((id, index) => ({ id, name: `比較製品${index + 1}`, brand: '検証ブランド', price: 12000 + index,
+    specs: { 重量: `${index + 2}kg` }, categoryId: 'tent', description: '比較検証用の商品です。',
+    imageUrl: `https://images.example/${id}.png`, affiliateUrl: `https://item.rakuten.co.jp/shop/${id}/`,
+    amazonUrl: `https://www.amazon.co.jp/dp/TEST00000${index + 1}/?tag=camp78-22`, rating: 0,
+    createdAt: '2026-12-20T09:00:00+09:00', updatedAt: '2026-12-20T09:00:00+09:00' }));
+  const url = `https://db.example/storage/v1/object/public/editorial-social-cards/${imageHash.slice(0, 2)}/${imageHash}.png`;
+  return { repo, outputDir, bundle: { article: { id: 'preview-owned-comparison', slug, title: '図解で比較する2製品', categoryId: 'tent',
+      content: `## 比較ポイント\n仕様を比較します。\n{{comparison:${ids.join(',')}}}\n## まとめ\n用途で選びます。`,
+      productIds: [...ids], excerpt: '図解比較', tags: [], faqs: [], createdAt: '2026-12-20T09:00:00+09:00',
+      updatedAt: '2026-12-20T09:00:00+09:00', publishedAt: null, status: 'draft', eyecatch: url,
+      generationMeta: { comparisonIllustration: { version: 'owned-comparison-v1', slug, productIds: [...ids], diagramSha256: imageHash,
+        links: products.map(product => ({ id: product.id, rakuten: product.affiliateUrl, amazon: product.amazonUrl })) } } },
+    products, references: [{ ...projection, checkedAt: '2026-12-20T10:00:00+09:00' }],
+    images: [{ id: `illustration:${imageHash.slice(0, 20)}`, role: 'eyecatch', ownership: 'owned_editorial_illustration',
+      depictsRealProduct: false, referenceIds: [sourceId], compositionSha256: 'c'.repeat(64),
+      url, finalUrl: url, sha256: imageHash, size: imageBytes.length, contentType: 'image/png', width: 1200, height: 630,
+      verified: true, checkedAt: '2026-12-20T10:05:00+09:00', rendererEvidence: { passed: true, evidencePassed: true,
+        version: 'editorial-illustration-v1', width: 1200, height: 630, pngSha256: imageHash, bytes: imageBytes.length,
+        contentHash: 'c'.repeat(64), sourceIds: [sourceId], sourceReceiptSha256, networkRequests: 0 } }] } };
+}
+
 test('child environment drops all credentials, proxies and injection options', () => {
   const env = childEnvironment('/private/home', { SUPABASE_URL: 'secret', SUPABASE_SERVICE_ROLE_KEY: 'secret',
     NEXT_PUBLIC_SUPABASE_URL: 'secret', AWS_SECRET_ACCESS_KEY: 'secret', NODE_OPTIONS: '--require bad',
@@ -93,6 +141,46 @@ test('preview permits zero merchants only for strict nonproduct provenance and r
   replacement.bundle.images.push({ ...replacement.bundle.images[0], id: 'illustration:' + 'f'.repeat(20),
     url: 'https://attacker.example/replacement.png', finalUrl: 'https://attacker.example/replacement.png' });
   assert.throws(() => validateInput(replacement), /image/);
+});
+
+test('preview accepts only the two exact owned comparison markers and keeps one photo-free proof', () => {
+  for (const slug of ['amenity-dome-2-3-sleep-layout', 'montbell-alpine-vs-light-alpine-down-parka']) {
+    const good = comparisonRequest('/tmp/privateoutput', slug);
+    assert.equal(validateInput(good).bundle.article.slug, slug);
+    assert.equal(good.bundle.images.length, 1);
+    assert.ok(good.bundle.products.every(product => product.imageUrl));
+    assert.ok(good.bundle.images.every(image => !('productId' in image) && image.depictsRealProduct === false));
+  }
+  for (const mutate of [
+    input => { input.bundle.article.generationMeta.comparisonIllustration.links[0].amazon += '&forged=1'; },
+    input => { input.bundle.article.productIds.reverse(); input.bundle.article.generationMeta.comparisonIllustration.productIds.reverse(); },
+    input => { input.bundle.references[0].excerpt = '差し替え'; },
+    input => { input.bundle.images[0].rendererEvidence.sourceIds = ['public:forged']; },
+    input => { input.bundle.images.push({ ...input.bundle.images[0], productId: input.bundle.products[0].id }); },
+  ]) { const bad = comparisonRequest(); mutate(bad); assert.throws(() => validateInput(bad)); }
+});
+
+test('preview accepts the actual Python comparison shape and its derived source binding', () => {
+  const input = pythonComparisonFixture();
+  assert.equal('sourceReceiptSha256' in input.bundle.images[0], false);
+  assert.equal(validateInput(input).bundle.images[0].rendererEvidence.sourceReceiptSha256,
+    input.bundle.images[0].rendererEvidence.sourceReceiptSha256);
+});
+
+test('owned comparison staging validates and maps only the diagram while preserving catalog product rows', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'render-comparison-stage-'));
+  try {
+    const source = path.join(root, 'diagram.png');
+    await fs.writeFile(source, imageBytes);
+    const input = comparisonRequest();
+    input.bundle.images[0].path = source;
+    const app = path.join(root, 'app');
+    await prepareApp(input, app, path.join(repo, 'node_modules'));
+    const article = JSON.parse(await fs.readFile(path.join(app, 'data/articles.json'), 'utf8'))[0];
+    const products = JSON.parse(await fs.readFile(path.join(app, 'data/products.json'), 'utf8'));
+    assert.equal(article.eyecatch, `/editorial-proof-${input.bundle.images[0].sha256}.png`);
+    assert.deepEqual(products.map(product => product.imageUrl), input.bundle.products.map(product => product.imageUrl));
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
 test('strict nonproduct staging maps only the approved proof SHA to its exact local filename', async () => {
@@ -321,6 +409,34 @@ test('real nonproduct desktop/mobile verifies owned image, paragraph, internal l
         assert.ok(result.viewportEvidence[viewport].internalLinks.includes('/categories/tent'));
         assert.equal(result.viewportEvidence[viewport].ownedEyecatchRendered, true);
         assert.equal(result.viewportEvidence[viewport].allAnchorsVerified, true);
+      }
+    } finally { await fs.rm(temp, { recursive: true, force: true }); }
+  });
+
+test('real owned comparison renders only the verified diagram and exact CTA links on desktop/mobile',
+  { skip: process.env.RUN_RENDER_TESTS !== '1', timeout: 300000 }, async () => {
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'render-owned-comparison-'));
+    try {
+      const input = comparisonRequest(path.join(temp, 'privateoutput'));
+      if (process.env.RENDER_DEPS) input.dependenciesRoot = process.env.RENDER_DEPS;
+      const result = await renderPreview(input, { imageFetcher: async url => {
+        assert.equal(url, input.bundle.images[0].url);
+        return { body: imageBytes, contentType: 'image/png' };
+      } });
+      assert.equal(result.passed, true, JSON.stringify(result));
+      const exactLinks = new Set(input.bundle.article.generationMeta.comparisonIllustration.links
+        .flatMap(link => [link.rakuten, link.amazon]));
+      for (const viewport of ['desktop', 'mobile']) {
+        assert.deepEqual(result.viewportEvidence[viewport].productImagesRendered, []);
+        assert.equal(result.viewportEvidence[viewport].ownedEyecatchRendered, true);
+        assert.equal(result.viewportEvidence[viewport].publicHtmlVerified, true);
+        assert.deepEqual(result.eyecatchReadback[viewport], {
+          id: input.bundle.images[0].id, role: 'eyecatch', url: input.bundle.images[0].url,
+          sha256: input.bundle.images[0].sha256, size: input.bundle.images[0].size,
+          contentType: 'image/png', verified: true,
+        });
+        assert.deepEqual(new Set(result.viewportEvidence[viewport].ctaReadback.map(item => item.href)), exactLinks);
+        assert.ok(result.viewportEvidence[viewport].ctaReadback.every(item => item.verified));
       }
     } finally { await fs.rm(temp, { recursive: true, force: true }); }
   });

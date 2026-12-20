@@ -580,6 +580,11 @@ class Ledger:
     def _current(self, job):
         self.assert_not_owner_held(job['id'])
         require(job['bundle'] is not None and fingerprint(job['bundle']) == job['revision'], 'bundle fingerprint changed')
+        from comparison_illustration import marker, requested, validate_bundle
+        diagram = requested(job.get('theme', {})) if isinstance(job.get('theme'), dict) else False
+        require(diagram == (marker(job['bundle'].get('article') or {}) is not None), 'comparison diagram job binding invalid')
+        if diagram:
+            validate_bundle(job['bundle'])
         if job.get('kind') == 'article_revision':
             from revisions import validate_revision_bundle
             validate_revision_bundle(job, job['bundle'])
@@ -1630,6 +1635,11 @@ class Ledger:
             job = self._get(db, id)
             require(not (job['publication'] and job['publication'].get('verified') is True),
                     'published bundle is immutable; use a separate revision workflow')
+            from comparison_illustration import marker, requested, validate_bundle
+            diagram = requested(job.get('theme', {})) if isinstance(job.get('theme'), dict) else False
+            require(diagram == (marker(bundle['article']) is not None), 'comparison diagram job binding invalid')
+            if diagram:
+                validate_bundle(bundle)
             if job.get('kind') == 'article_revision':
                 from revisions import validate_revision_bundle
                 validate_revision_bundle(job, bundle)

@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
+from urllib.parse import urlencode, parse_qs, urljoin, urlsplit, urlunsplit
 
 
 APPAREL_CLASSES = {
@@ -881,8 +881,10 @@ class _MerchantProduct(HTMLParser):
         self.primary_images = []
         self.item_names = []
         self.item_skus = []
+        self.item_gtins = []
         self.item_images = []
         self.hidden_asins = []
+        self.page_state_asins = []
         self.options = {}
         self.twister_states = []
         self.primary_color_facts = _AmazonPrimaryFacts(source).colors if amazon else []
@@ -892,6 +894,8 @@ class _MerchantProduct(HTMLParser):
         self._select_name = None
         self._state_depth = None
         self._state_parts = []
+        self._page_state_depth = None
+        self._page_state_parts = []
         self.feed(source)
 
     def handle_starttag(self, tag, attrs):
@@ -917,6 +921,8 @@ class _MerchantProduct(HTMLParser):
                 self.item_names.append(content)
             elif prop == "sku" and content:
                 self.item_skus.append(content)
+            elif prop == "gtin13" and content:
+                self.item_gtins.append(content)
             elif prop == "image" and content:
                 self.item_images.append(content)
         if (tag == "input" and attrs.get("name") == "ASIN"
@@ -936,6 +942,18 @@ class _MerchantProduct(HTMLParser):
             if descriptor.get("key") == "desktop-twister-sort-filter-data":
                 self._state_depth = depth
                 self._state_parts = []
+        if attrs.get("id") == "iconfarm-pagestate-holder-0":
+            self._page_state_depth = depth
+            self._page_state_parts = []
+        if self._page_state_depth and depth >= self._page_state_depth:
+            try:
+                state = json.loads(attrs.get("data-a-state", ""))
+            except (TypeError, ValueError):
+                state = {}
+            for key in ("asin", "landingAsin"):
+                value = state.get(key)
+                if isinstance(value, str) and re.fullmatch(r"[A-Z0-9]{10}", value):
+                    self.page_state_asins.append(value)
 
     def handle_data(self, data):
         depth = len(self.stack)
@@ -945,6 +963,8 @@ class _MerchantProduct(HTMLParser):
             self.product_title_parts.append(data)
         if self._state_depth and depth >= self._state_depth:
             self._state_parts.append(data)
+        if self._page_state_depth and depth >= self._page_state_depth:
+            self._page_state_parts.append(data)
 
     def handle_endtag(self, tag):
         depth = len(self.stack)
@@ -962,6 +982,11 @@ class _MerchantProduct(HTMLParser):
             except (TypeError, ValueError):
                 pass
             self._state_depth, self._state_parts = None, []
+        if self._page_state_depth == depth:
+            source = "".join(self._page_state_parts)
+            self.page_state_asins.extend(re.findall(
+                r'["\'](?:asin|landingAsin)["\']\s*:\s*["\']([A-Z0-9]{10})["\']', source))
+            self._page_state_depth, self._page_state_parts = None, []
         if self.stack:
             self.stack.pop()
 
@@ -1025,6 +1050,10 @@ def _inspect_merchant(product, page_url, html, channel):
                                        canonical_url.path)
             title = " ".join(" ".join(page.product_title_parts).split())
             selected_asins = set(page.hidden_asins)
+            scoped_amazon = {
+                "apparel-montbell-1101708": "B0G7TR8HMN",
+                "apparel-montbell-1101606": "B0G4QKS7GC",
+            }.get(product.get("id"))
             if (parsed.hostname not in ("amazon.co.jp", "www.amazon.co.jp") or not asin
                     or canonical_url.hostname not in ("amazon.co.jp", "www.amazon.co.jp")
                     or not canonical_asin
@@ -1033,6 +1062,11 @@ def _inspect_merchant(product, page_url, html, channel):
                     or not _brand_matches_in_text(title, contract["brand"])
                     or not _amazon_primary_model_matches(title, contract)
                     or not _gender_matches(title, contract["gender"])):
+                return None
+            if (scoped_amazon is not None
+                    and merchant.get("merchantVariant") == scoped_amazon
+                    and (asin.group(1) != scoped_amazon
+                         or set(page.page_state_asins) != {scoped_amazon})):
                 return None
             image = page.primary_images[0]
             if not _amazon_primary_model_matches(image.get("alt", ""), contract):
@@ -1066,7 +1100,22 @@ def _inspect_merchant(product, page_url, html, channel):
                 return None
             source_kind, images = "amazon-primary-product-dom", [image["url"]]
         elif channel == "rakuten":
-            if (_rakuten_product_page(canonical) != _rakuten_product_page(page_url)
+            fixed_routes = {
+                "apparel-montbell-1101708": ("riv859", "rs1101708og"),
+                "apparel-montbell-1101606": ("riv801", "rs1101606ind"),
+            }
+            route = fixed_routes.get(product.get("id"))
+            selected_route = (route and merchant.get("merchantVariant") == "-".join(route))
+            comparison_page = page_url
+            if selected_route:
+                manage, variant = route
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                if (parsed.path != f"/riverall/{manage}/" or query.pop("variantId", []) != [variant]
+                        or page.item_skus != [f"riverall:{manage}_{variant}"]):
+                    return None
+                comparison_page = parsed._replace(query=urlencode(query, doseq=True)).geturl()
+            if (_rakuten_product_page(canonical) != _rakuten_product_page(comparison_page)
+                    or not _rakuten_product_page(comparison_page)
                     or parsed.hostname != "item.rakuten.co.jp"
                     or len(page.item_names) != 1 or len(page.item_skus) != 1
                     or not page.item_images):
@@ -1079,10 +1128,14 @@ def _inspect_merchant(product, page_url, html, channel):
                             or contract["model"].casefold() in sku.casefold())):
                 return None
             if merchant["merchantOptionState"] == "fixed":
-                if (variant_options is not None
-                        or merchant["merchantVariant"].casefold() != sku.casefold()
-                        or not _exact_token(title, merchant["merchantColor"])
-                        or not _exact_token(title, merchant["merchantSize"])):
+                fixed_variant = (_rakuten_fixed_variant(html, merchant)
+                                 if variant_options is not None else None)
+                if variant_options is None:
+                    if (merchant["merchantVariant"].casefold() != sku.casefold()
+                            or not _exact_token(title, merchant["merchantColor"])
+                            or not _exact_token(title, merchant["merchantSize"])):
+                        return None
+                elif fixed_variant is None:
                     return None
                 colors, sizes = [merchant["merchantColor"]], [merchant["merchantSize"]]
             else:
@@ -1090,11 +1143,19 @@ def _inspect_merchant(product, page_url, html, channel):
                 sizes = variant_options["sizes"] if variant_options else []
                 if not colors or not sizes:
                     return None
-            tokens = (_norm(contract["model"]), _norm(merchant.get("merchantVariant")),
-                      _norm(sku.rsplit(":", 1)[-1]))
-            images = list(dict.fromkeys(value for value in page.item_images
-                                        if any(token and token in _norm(value)
-                                               for token in tokens)))
+            if selected_route and fixed_variant is not None:
+                if fixed_variant["variantId"] != route[1]:
+                    return None
+                images = [fixed_variant["imageUrl"]]
+            elif merchant["merchantOptionState"] == "fixed" and fixed_variant is not None:
+                images = [value for value in page.item_images
+                          if value == fixed_variant["imageUrl"]]
+            else:
+                tokens = (_norm(contract["model"]), _norm(merchant.get("merchantVariant")),
+                          _norm(sku.rsplit(":", 1)[-1]))
+                images = list(dict.fromkeys(value for value in page.item_images
+                                            if any(token and token in _norm(value)
+                                                   for token in tokens)))
             if not images:
                 metadata = _RakutenPrimaryMetadata(html)
                 page_parts = [part for part in urlsplit(canonical).path.split("/") if part]
@@ -1126,9 +1187,13 @@ def _inspect_merchant(product, page_url, html, channel):
             source_kind = "rakuten-primary-product-dom"
         else:
             return None
+        source_variant = ({"sourceVariant": fixed_variant["variantId"]}
+                          if channel == "rakuten"
+                          and merchant["merchantOptionState"] == "fixed"
+                          and fixed_variant is not None else {})
         return dict(contract, **merchant, colors=colors, sizes=sizes,
                     imageUrls=images, sourceUrl=page_url, sourceKind=source_kind,
-                    **(image_identity if channel == "rakuten" else {}))
+                    **source_variant, **(image_identity if channel == "rakuten" else {}))
     except (ApparelIdentityError, TypeError, ValueError):
         return None
 
@@ -1186,6 +1251,27 @@ def _amazon_size_with_primary_color(states, asin, primary_colors, expected_color
 
 def _rakuten_variant_options(html):
     """Read only Rakuten's primary itemInfoSku variant selector projection."""
+    value = _rakuten_primary_item_info(html)
+    if value is None:
+        return None
+    result = {}
+    for selector in value.get("variantSelectors", []):
+        if not isinstance(selector, dict) or not isinstance(selector.get("values"), list):
+            return None
+        label = _norm(selector.get("label"))
+        key = "sizes" if label == _norm("サイズ") else "colors" if label == _norm("カラー") else None
+        if key:
+            options = [item.get("value", "").strip() for item in selector["values"]
+                       if isinstance(item, dict) and isinstance(item.get("value"), str)
+                       and item["value"].strip()]
+            if not options or key in result:
+                return None
+            result[key] = options
+    return result if set(result) == {"colors", "sizes"} else None
+
+
+def _rakuten_primary_item_info(html):
+    """Return one repeated-but-identical primary itemInfoSku projection."""
     marker = '"itemInfoSku":'
     decoder = json.JSONDecoder()
     values = []
@@ -1206,21 +1292,34 @@ def _rakuten_variant_options(html):
                          separators=(",", ":")): value for value in values}
     if len(unique) != 1:
         return None
-    value = next(iter(unique.values()))
-    result = {}
-    for selector in value.get("variantSelectors", []):
-        if not isinstance(selector, dict) or not isinstance(selector.get("values"), list):
-            return None
-        label = _norm(selector.get("label"))
-        key = "sizes" if label == _norm("サイズ") else "colors" if label == _norm("カラー") else None
-        if key:
-            options = [item.get("value", "").strip() for item in selector["values"]
-                       if isinstance(item, dict) and isinstance(item.get("value"), str)
-                       and item["value"].strip()]
-            if not options or key in result:
-                return None
-            result[key] = options
-    return result if set(result) == {"colors", "sizes"} else None
+    return next(iter(unique.values()))
+
+
+def _rakuten_fixed_variant(html, merchant):
+    """Bind one configured fixed variant to Rakuten's primary SKU projection."""
+    value = _rakuten_primary_item_info(html)
+    if value is None or not isinstance(value.get("sku"), list):
+        return None
+    matches = [row for row in value["sku"] if isinstance(row, dict)
+               and row.get("merchantDefinedSkuId") == merchant.get("merchantVariant")]
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    selectors = row.get("selectorValues")
+    if (not isinstance(row.get("variantId"), str)
+            or not isinstance(selectors, list) or len(selectors) != 2
+            or not all(isinstance(item, str) and item.strip() for item in selectors)
+            or not _exact_token(selectors[0], merchant.get("merchantSize"))
+            or not _exact_token(selectors[1], merchant.get("merchantColor"))):
+        return None
+    images = row.get("images")
+    if not isinstance(images, list) or len(images) != 1 or not isinstance(images[0], dict):
+        return None
+    location, alt = images[0].get("location"), images[0].get("alt")
+    if (not isinstance(location, str) or not location.startswith("https://tshop.r10s.jp/")
+            or not isinstance(alt, str) or alt != row["variantId"] + ".jpg"):
+        return None
+    return {"variantId": row["variantId"], "imageUrl": location}
 
 
 def _rakuten_product_page(url):
@@ -1436,8 +1535,11 @@ def _montbell_details(html, page_url, model):
     return result[:4]
 
 
-_MONTBELL_FULL_MATERIAL_MODELS = {'1101606': 'down', '1128733': 'hardshell'}
+_MONTBELL_FULL_MATERIAL_MODELS = {
+    '1101708': 'down', '1101606': 'down', '1128733': 'hardshell',
+}
 _MONTBELL_MATERIAL_LINKS = {
+    '1101708': {'maker09': 'バリスティック®', 'maker41': 'EXダウン'},
     '1101606': {'maker09': 'バリスティック®', 'maker41': 'EXダウン'},
     '1128733': {'maker09': 'バリスティック®', 'maker86': 'スーパー ドライテック'},
 }

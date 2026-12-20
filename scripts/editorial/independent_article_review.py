@@ -31,7 +31,7 @@ PROJECTION_VERSION = 'independent-review-public-proof-v2'
 
 _ARTICLE_FIELDS = (
     'id', 'slug', 'title', 'content', 'excerpt', 'metaDescription', 'faqs',
-    'tags', 'categoryId', 'productIds', 'status', 'publishedAt',
+    'tags', 'categoryId', 'productIds', 'status', 'publishedAt', 'eyecatch',
 )
 _BRIEF_FIELDS = (
     'purpose', 'reader', 'conclusion', 'headings', 'facts', 'numbers',
@@ -45,7 +45,8 @@ _PRODUCT_FIELDS = (
 _IMAGE_FIELDS = (
     'id', 'url', 'imageUrl', 'imageURL', 'finalUrl', 'role', 'productId',
     'alt', 'sha256', 'size', 'contentType', 'width', 'height', 'verified',
-    'identitySource', 'apparelBinding',
+    'identitySource', 'apparelBinding', 'ownership', 'depictsRealProduct',
+    'referenceIds', 'compositionSha256', 'rendererEvidence',
 )
 _REFERENCE_FIELDS = (
     'id', 'kind', 'url', 'sourceUrl', 'title', 'claim', 'claims', 'text',
@@ -61,6 +62,10 @@ _APPAREL_FIELDS = (
     'brand', 'class', 'colors', 'fabric', 'gender', 'imageUrls',
     'merchantChannel', 'merchantColor', 'merchantOptionState', 'merchantSize',
     'merchantVariant', 'model', 'optionState', 'sizes', 'sourceKind', 'weight',
+)
+_DIAGRAM_RENDERER_FIELDS = (
+    'version', 'passed', 'evidencePassed', 'networkRequests', 'sourceIds',
+    'sourceReceiptSha256', 'pngSha256', 'bytes', 'contentHash',
 )
 
 
@@ -91,6 +96,17 @@ def _source_project(value, fields):
     result = _project(value, fields)
     if 'apparelBinding' in result:
         result['apparelBinding'] = _project(result['apparelBinding'], _APPAREL_FIELDS)
+    if 'rendererEvidence' in result:
+        result['rendererEvidence'] = _project(result['rendererEvidence'], _DIAGRAM_RENDERER_FIELDS)
+    return result
+
+
+def _article_project(value):
+    result = _project(value, _ARTICLE_FIELDS)
+    marker = ((value.get('generationMeta') or {}).get('comparisonIllustration')
+              if isinstance(value, dict) else None)
+    if marker is not None:
+        result['generationMeta'] = {'comparisonIllustration': copy.deepcopy(marker)}
     return result
 
 
@@ -160,7 +176,7 @@ def _public_snapshot(job, root=None):
         'revision': job['revision'],
         'bundleHash': fingerprint(bundle),
         'publicBundle': {
-            'article': _project(bundle.get('article'), _ARTICLE_FIELDS),
+            'article': _article_project(bundle.get('article')),
             'brief': _project(bundle.get('brief'), _BRIEF_FIELDS),
             'products': [_project(item, _PRODUCT_FIELDS)
                          for item in bundle.get('products', []) if isinstance(item, dict)],
@@ -249,6 +265,10 @@ In its compact encoding, bindingColumns name fields, each bindingRows value inde
 column's bindingDictionaries list, and each viewport bindingIndices restores every row;
 image readbackRows correspond positionally to readbackColumns. Treat the decoded bindings
 as complete evidence, not a summary with omitted entries.
+An owned_comparison_diagram_readback_v1 proves one original editorial diagram whose
+depictsRealProduct value is false. For that exact typed path, empty product-photo readback
+rows are intentional and must not be replaced by or interpreted as product-photo proof;
+the two product identities and merchant destinations remain mandatory independent checks.
 A missing, invalid, failed, or mismatched binding is not a pass. All five program checks
 remain mandatory and cannot be replaced or weakened. This review can never grant, imply,
 request, or record owner approval, publication approval, or permission to publish. Return

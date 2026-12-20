@@ -14,6 +14,7 @@ KIND = "article_verification_receipt_v1"
 MAX_RECEIPT_BYTES = 64 * 1024
 MAX_PROJECTION_BYTES = 12 * 1024
 SITE = "https://camp-gear-lab.com"
+OWNED_DIAGRAM_KIND = "owned_comparison_diagram_readback_v1"
 LINK = re.compile(r"(?<!!)\[([^\]\n]{1,160})\]\((/articles/([a-z0-9][a-z0-9-]*))(?:\s+[\"'][^\"']*[\"'])?\)")
 
 
@@ -133,6 +134,37 @@ def _social_card(bundle):
             "renderEngine": evidence.get("renderEngine")}}
 
 
+def _owned_diagram(bundle):
+    from comparison_illustration import marker, validate_bundle
+    if marker(bundle.get("article") or {}) is None:
+        return None
+    return validate_bundle(bundle)
+
+
+def _owned_diagram_readback(bundle, image, readback):
+    observed = [item for item in readback if item.get("url") == image["url"]
+                and item.get("sha256") == image["sha256"]
+                and item.get("size") == image["size"] and item.get("verified") is True]
+    require(len(observed) == 1, "owned_diagram_readback")
+    marker = bundle["article"]["generationMeta"]["comparisonIllustration"]
+    return {
+        "kind": OWNED_DIAGRAM_KIND,
+        "imageId": image["id"],
+        "slug": marker["slug"],
+        "productIds": copy.deepcopy(marker["productIds"]),
+        "markerSha256": fingerprint(marker),
+        "urlSha256": hashlib.sha256(image["url"].encode()).hexdigest(),
+        "sha256": image["sha256"],
+        "size": image["size"],
+        "contentType": image["contentType"],
+        "width": image["width"],
+        "height": image["height"],
+        "ownership": image["ownership"],
+        "depictsRealProduct": image["depictsRealProduct"],
+        "rendererEvidenceSha256": fingerprint(image["rendererEvidence"]),
+    }
+
+
 def build(job, bundle, gathered, preview, medical, structural, source_dependencies, request):
     revision = fingerprint(bundle)
     require(job.get("id") and isinstance(preview, dict) and preview.get("passed") is True
@@ -155,20 +187,24 @@ def build(job, bundle, gathered, preview, medical, structural, source_dependenci
     selected = [product for product in bundle.get("products", [])
                 if product.get("id") in bundle["article"].get("productIds", [])]
     require(len(selected) == len(bundle["article"].get("productIds", [])) <= 11, "product_scope")
+    diagram = _owned_diagram(bundle)
     image_proofs = []
-    for product in selected:
-        matches = [item for item in bundle.get("images", []) if isinstance(item, dict)
-                   and item.get("productId") == product["id"] and item.get("url") == product.get("imageUrl")
-                   and item.get("verified") is True]
-        require(len(matches) == 1, "product_image_binding")
-        image_proofs.append({"productId": product["id"], "url": matches[0]["url"],
-                             "urlSha256": hashlib.sha256(matches[0]["url"].encode()).hexdigest(),
-                             "sha256": matches[0].get("sha256"), "size": matches[0].get("size")})
+    if diagram is None:
+        for product in selected:
+            matches = [item for item in bundle.get("images", []) if isinstance(item, dict)
+                       and item.get("productId") == product["id"] and item.get("url") == product.get("imageUrl")
+                       and item.get("verified") is True]
+            require(len(matches) == 1, "product_image_binding")
+            image_proofs.append({"productId": product["id"], "url": matches[0]["url"],
+                                 "urlSha256": hashlib.sha256(matches[0]["url"].encode()).hexdigest(),
+                                 "sha256": matches[0].get("sha256"), "size": matches[0].get("size")})
     readback = [item for item in preview.get("imageReadback", []) if isinstance(item, dict)]
     for expected in image_proofs:
         require(any(item.get("url") == expected["url"] and item.get("sha256") == expected["sha256"]
                     and item.get("size") == expected["size"] and item.get("verified") is True
                     for item in readback), "image_readback")
+    diagram_readback = ({"status": "not_present"} if diagram is None else
+                        _owned_diagram_readback(bundle, diagram, readback))
     product_bindings = []
     destinations = {}
     for product in selected:
@@ -177,13 +213,16 @@ def build(job, bundle, gathered, preview, medical, structural, source_dependenci
             value = product.get(field)
             if isinstance(value, str) and value.startswith("https://"):
                 channels.append(channel); destinations[(product["id"], channel)] = value
-        product_bindings.append({"productId": product["id"], "name": product.get("name"),
+        binding = {"productId": product["id"], "name": product.get("name"),
             "price": product.get("price"),
             "rating": product.get("rating"), "availability": product.get("availability"),
-            "imageUrlSha256": next(item["urlSha256"] for item in image_proofs
-                                   if item["productId"] == product["id"]),
-            "imageSha256": next(item["sha256"] for item in image_proofs
-                                if item["productId"] == product["id"]), "channels": channels})
+            "channels": channels}
+        if diagram is None:
+            binding.update(imageUrlSha256=next(item["urlSha256"] for item in image_proofs
+                                               if item["productId"] == product["id"]),
+                           imageSha256=next(item["sha256"] for item in image_proofs
+                                           if item["productId"] == product["id"]))
+        product_bindings.append(binding)
     affiliate_views = {}
     for name in ("desktop", "mobile"):
         raw = preview.get("clicksVerified", {}).get(name, [])
@@ -202,13 +241,18 @@ def build(job, bundle, gathered, preview, medical, structural, source_dependenci
                          for item in bindings],
             "destinationObservationsSha256": fingerprint(raw)}
     target_paths = {item["path"] for item in targets}
+    images_check = {"passed": True,
+                    "readback": [{key: item[key] for key in
+                                  ("productId", "urlSha256", "sha256", "size")}
+                                 for item in image_proofs],
+                    "socialCard": _social_card(bundle)}
+    if diagram is not None:
+        images_check["ownedDiagram"] = diagram_readback
     receipt = {"schemaVersion": SCHEMA_VERSION, "kind": KIND, "jobId": job["id"],
                "revision": revision, "bundleSha256": revision,
                "sourceDependenciesSha256": fingerprint(source_dependencies),
                "productBindings": product_bindings,
-               "checks": {"facts": {"passed": True}, "images": {"passed": True,
-                   "readback": [{key: item[key] for key in ("productId", "urlSha256", "sha256", "size")}
-                                for item in image_proofs], "socialCard": _social_card(bundle)},
+               "checks": {"facts": {"passed": True}, "images": images_check,
                    "affiliate": {"passed": True, "viewports": affiliate_views},
                    "medical": {"passed": True, "riskCount": len(medical.get("risks", [])),
                                "scope": medical.get("scope")},
@@ -239,25 +283,50 @@ def validate(receipt, job_id, revision):
     require(isinstance(products, list) and len(products) <= 11
             and len({item.get("productId") for item in products if isinstance(item, dict)}) == len(products),
             "product_bindings")
+    diagram = checks["images"].get("ownedDiagram", {"status": "not_present"})
+    diagram_present = diagram != {"status": "not_present"}
     expected_ids = {item["productId"] for item in products}
     for item in products:
-        require(set(item) == {"productId", "name", "price", "rating", "availability",
-                              "imageUrlSha256", "imageSha256", "channels"}
+        expected_fields = {"productId", "name", "price", "rating", "availability", "channels"}
+        if not diagram_present:
+            expected_fields.update(("imageUrlSha256", "imageSha256"))
+        require(set(item) == expected_fields
                 and isinstance(item["name"], str) and item["name"]
                 and isinstance(item["channels"], list) and len(item["channels"]) == len(set(item["channels"]))
                 and all(channel in ("rakuten", "amazon", "yahoo") for channel in item["channels"])
-                and re.fullmatch(r"[a-f0-9]{64}", str(item["imageSha256"]))
-                and re.fullmatch(r"[a-f0-9]{64}", str(item["imageUrlSha256"])), "product_bindings")
+                and (not diagram_present or {"rakuten", "amazon"}.issubset(item["channels"]))
+                and (diagram_present or (re.fullmatch(r"[a-f0-9]{64}", str(item["imageSha256"]))
+                    and re.fullmatch(r"[a-f0-9]{64}", str(item["imageUrlSha256"])))), "product_bindings")
     image_rows = checks["images"].get("readback")
-    require(isinstance(image_rows, list) and {item.get("productId") for item in image_rows} == expected_ids
+    expected_image_ids = set() if diagram_present else expected_ids
+    require(isinstance(image_rows, list) and {item.get("productId") for item in image_rows} == expected_image_ids
             and all(re.fullmatch(r"[a-f0-9]{64}", str(item.get("sha256", "")))
                     and re.fullmatch(r"[a-f0-9]{64}", str(item.get("urlSha256", "")))
                     and type(item.get("size")) is int and item["size"] > 0 for item in image_rows),
             "image_readback")
-    require(all(next(row for row in image_rows if row["productId"] == item["productId"])["sha256"]
-                == item["imageSha256"]
-                and next(row for row in image_rows if row["productId"] == item["productId"])["urlSha256"]
-                == item["imageUrlSha256"] for item in products), "image_binding")
+    if diagram_present:
+        from comparison_illustration import SCOPE
+        require(isinstance(diagram, dict) and set(diagram) == {
+                    "kind", "imageId", "slug", "productIds", "markerSha256", "urlSha256",
+                    "sha256", "size", "contentType", "width", "height", "ownership",
+                    "depictsRealProduct", "rendererEvidenceSha256"}
+                and diagram.get("kind") == OWNED_DIAGRAM_KIND
+                and diagram.get("slug") in SCOPE
+                and diagram.get("productIds") == list(SCOPE[diagram["slug"]])
+                and [item["productId"] for item in products] == diagram["productIds"]
+                and diagram.get("imageId") == "illustration:" + diagram.get("sha256", "")[:20]
+                and all(re.fullmatch(r"[a-f0-9]{64}", str(diagram.get(key, "")))
+                        for key in ("markerSha256", "urlSha256", "sha256", "rendererEvidenceSha256"))
+                and type(diagram.get("size")) is int and 0 < diagram["size"] <= 2 * 1024 * 1024
+                and diagram.get("contentType") == "image/png"
+                and diagram.get("width") == 1200 and diagram.get("height") == 630
+                and diagram.get("ownership") == "owned_editorial_illustration"
+                and diagram.get("depictsRealProduct") is False, "owned_diagram_readback")
+    else:
+        require(all(next(row for row in image_rows if row["productId"] == item["productId"])["sha256"]
+                    == item["imageSha256"]
+                    and next(row for row in image_rows if row["productId"] == item["productId"])["urlSha256"]
+                    == item["imageUrlSha256"] for item in products), "image_binding")
     card = checks["images"].get("socialCard")
     if card != {"status": "not_present"}:
         require(isinstance(card, dict) and card.get("width") == 1200 and card.get("height") == 630
@@ -398,10 +467,13 @@ def compact_affiliate_projection(affiliate):
 
 def compact_images_projection(images):
     columns = ["productId", "urlSha256", "sha256", "size"]
-    return {"passed": True, "readbackColumns": columns,
-            "readbackRows": [[item[column] for column in columns]
-                             for item in images["readback"]],
-            "socialCard": copy.deepcopy(images["socialCard"])}
+    result = {"passed": True, "readbackColumns": columns,
+              "readbackRows": [[item[column] for column in columns]
+                               for item in images["readback"]],
+              "socialCard": copy.deepcopy(images["socialCard"])}
+    if "ownedDiagram" in images:
+        result["ownedDiagram"] = copy.deepcopy(images["ownedDiagram"])
+    return result
 
 
 def expand_affiliate_projection(projected):
@@ -435,9 +507,12 @@ def expand_affiliate_projection(projected):
 
 def expand_images_projection(projected):
     columns = projected["readbackColumns"]
-    return {"passed": projected["passed"],
-            "readback": [dict(zip(columns, row)) for row in projected["readbackRows"]],
-            "socialCard": copy.deepcopy(projected["socialCard"])}
+    result = {"passed": projected["passed"],
+              "readback": [dict(zip(columns, row)) for row in projected["readbackRows"]],
+              "socialCard": copy.deepcopy(projected["socialCard"])}
+    if "ownedDiagram" in projected:
+        result["ownedDiagram"] = copy.deepcopy(projected["ownedDiagram"])
+    return result
 
 
 def write_once(path, receipt):
@@ -471,6 +546,7 @@ def load_source(path, expected_sha, bundle):
     require(fingerprint(source) == expected_sha, "source_hash")
     raw = source.get("normalizedSource")
     require(isinstance(raw, dict), "normalized_source")
+    diagram = _owned_diagram(bundle)
     selected = set((bundle.get("article") or {}).get("productIds", []))
     products = source.get("products"); raw_products = raw.get("products", raw.get("catalog"))
     require(isinstance(products, list) and isinstance(raw_products, list), "source_products")
@@ -485,13 +561,18 @@ def load_source(path, expected_sha, bundle):
     require(isinstance(copied_references, list) and isinstance(raw_references, list)
             and _normalized(bundle.get("references", [])) == _normalized(copied_references)
             == _normalized(raw_references), "source_references")
-    bundle_images = [item for item in bundle.get("images", []) if item.get("productId") in selected]
-    copied_images = [item for item in source.get("images", []) if item.get("productId") in selected]
+    bundle_images = ([diagram] if diagram is not None else
+                     [item for item in bundle.get("images", []) if item.get("productId") in selected])
+    copied_images = (source.get("images") if diagram is not None else
+                     [item for item in source.get("images", []) if item.get("productId") in selected])
     raw_images = raw.get("images")
-    require(isinstance(raw_images, list), "source_images")
-    gathered_images = [item for item in raw_images if item.get("productId") in selected]
-    require(_normalized(bundle_images) == _normalized(copied_images) ==
-            _normalized(gathered_images), "source_images")
+    require(isinstance(copied_images, list) and isinstance(raw_images, list), "source_images")
+    if diagram is not None:
+        require(_normalized(bundle_images) == _normalized(copied_images), "source_images")
+    else:
+        gathered_images = [item for item in raw_images if item.get("productId") in selected]
+        require(_normalized(bundle_images) == _normalized(copied_images) ==
+                _normalized(gathered_images), "source_images")
     return source
 
 
