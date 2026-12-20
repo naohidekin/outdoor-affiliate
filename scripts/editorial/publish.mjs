@@ -47,6 +47,8 @@ const PUBLIC_REFERENCE_CONTRACTS = new Map([
     { id: 'public:montbell-softshell-roles', scope: 'softshell-roles-only',
       excerptVariants: [MONTBELL_SOFTSHELL_ROLES_EXCERPT,
         MONTBELL_SOFTSHELL_ROLES_EXCERPT.replaceAll('\n\n', ' ')] }],
+  ['https://cascadedesigns.com/en-ca/blogs/thermarest-gear/ultimate-guide-sleeping-pads',
+    { id: 'public:thermarest-pad-r-value-stacking', scope: 'pad-r-value-stacking' }],
   ['https://www.coleman.co.jp/customersupport/faq/?category=sleeping-bag',
     { id: 'public:coleman-synthetic-wash', scope: 'coleman-synthetic-wash-decision' }],
   ['https://www.thermos.jp/goods/pdpts',
