@@ -48,7 +48,11 @@ def links(bundle):
 def exact_listing(response, identity):
     from catalog import _Page, _decode_html
     model, jan, target = identity
-    if (response.get('status') != 200 or response.get('url') != target
+    final = urlsplit(response.get('url', ''))
+    tracking = parse_qs(final.query, keep_blank_values=True)
+    allowed = {'scid': ['af_pc_etc'], 'sc2id': ['af_101_0_0']}
+    if (response.get('status') != 200 or final._replace(query='').geturl() != target
+            or any(allowed.get(k) != v for k, v in tracking.items())
             or not response.get('headers', {}).get('content-type', '').lower().startswith('text/html')):
         return False
     page = _Page(_decode_html(response['body'], response['headers']['content-type']))
