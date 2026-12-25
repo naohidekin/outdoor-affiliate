@@ -3,6 +3,7 @@ import unittest
 import test_runtime
 from test_revision_workflow import baseline, spec
 from ledger import fingerprint
+from revisions import montbell_shared_correction_waiting
 
 
 class RevisionRoundTests(unittest.TestCase):
@@ -39,6 +40,24 @@ class RevisionRoundTests(unittest.TestCase):
         changed['changeSummary'] = 'Another competing request'
         with self.assertRaises(ValueError):
             self.runtime.ledger.request_revision(changed)
+
+    def test_shared_montbell_change_waits_for_separate_exact_approval(self):
+        product = {'id':'apparel-montbell-1101606',
+                   'specs':{'amazonVariant':'B0G4QKS7GC','amazonSize':'S'}}
+        guide = 'article-42e59288744a55545f896d2d'
+        comparison = 'article-8f054533b5f8f9b202caeb03'
+        def row(target):
+            return {'revisionContext':{'baseArticle':{'id':target},'candidateProducts':[product],
+                                       'productPatches':[{'id':product['id']}]}}
+        me,other = row(guide),row(comparison)
+        self.assertTrue(montbell_shared_correction_waiting(me,[other],'owner'))
+        other['bundle']={'products':[product]}
+        other['revision']=fingerprint(other['bundle'])
+        other['approval']={'action':'approved','user_id':'owner','revision':other['revision']}
+        other['stage']='approved'
+        self.assertFalse(montbell_shared_correction_waiting(me,[other],'owner'))
+        other['approval']['revision']='other'
+        self.assertTrue(montbell_shared_correction_waiting(me,[other],'owner'))
 
     def test_unconfirmed_publication_owner_or_baseline_cannot_be_superseded(self):
         old, after = self.completed()

@@ -2873,6 +2873,12 @@ class Runtime:
                         continue
                     if job.get('kind') == 'article_revision' or 'catalogCorrectionContext' in job:
                         valid_astra_review(job.get('astraReview'), job['revision'])
+                    if job.get('kind') == 'article_revision':
+                        from revisions import montbell_shared_correction_waiting
+                        if montbell_shared_correction_waiting(job, self.ledger.list_jobs(), self.ledger.owner_id):
+                            results.append({'id': job['id'], 'status': 'waiting_dependency',
+                                            'reason': 'shared_montbell_revision_approval_pending'})
+                            continue
                     if ('catalogCorrectionContext' in job
                             and self.config.get('catalogCorrectionsPublicationEnabled') is not True):
                         results.append({'id': job['id'], 'status': 'waiting_auth',

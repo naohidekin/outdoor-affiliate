@@ -28,6 +28,8 @@ const TARGETS = { 'article-024':'firepit-beginner-guide', 'article-005':'single-
   'article-010':'rainwear-ranking',
   'article-043':'autumn-camp-clothing-layering-guide',
   'article-42e59288744a55545f896d2d':'montbell-light-alpine-down-parka-1101606-guide',
+  'article-8f054533b5f8f9b202caeb03':'montbell-plasma1000-vs-light-alpine-down-comparison',
+  'f8d6310b-ed5b-476c-b493-41db04b908cf':'tent-setup-tips-spring',
   [WINTER_BAG_TARGET]:'winter-sleeping-bag-ranking' };
 const EDIT = new Set(['title','content','excerpt','metaDescription','faqs','tags','productIds','author','generationMeta']);
 const PRODUCT_EDIT = new Set(['name','brand','specs','imageUrl','affiliateUrl','amazonUrl','price','description','rating','availability','updatedAt','yahooUrl']);

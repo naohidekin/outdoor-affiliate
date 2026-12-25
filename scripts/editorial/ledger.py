@@ -1326,7 +1326,10 @@ class Ledger:
                             for k in ('thread_id', 'message_id', 'text'))
                     and approval.get('request_id') == 'codex-' + fingerprint(dict(
                         article_id=old['id'], revision=old.get('revision'), actor=self.owner_id, evidence=evidence)))
-                require(old['stage'] == 'published' and old.get('revision')
+                require((old['stage'] == 'published' or old['stage'] in (
+                            'social_scheduled', 'social_posted', 'social_rejected')
+                         and base['id'] == 'article-42e59288744a55545f896d2d')
+                        and old.get('revision')
                         and (codex_approved if approval.get('source') == 'codex'
                              else approval.get('action') == 'approved')
                         and approval.get('user_id') == self.owner_id

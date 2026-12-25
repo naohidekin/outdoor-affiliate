@@ -14,6 +14,8 @@ const targets = [
   ['article-010', 'rainwear-ranking'],
   ['article-043', 'autumn-camp-clothing-layering-guide'],
   ['article-42e59288744a55545f896d2d', 'montbell-light-alpine-down-parka-1101606-guide'],
+  ['article-8f054533b5f8f9b202caeb03', 'montbell-plasma1000-vs-light-alpine-down-comparison'],
+  ['f8d6310b-ed5b-476c-b493-41db04b908cf', 'tent-setup-tips-spring'],
   ['e9755060-ccc7-43fe-8b60-c2563ce083da', 'winter-sleeping-bag-ranking'],
 ];
 

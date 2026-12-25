@@ -21,11 +21,45 @@ TARGETS = {'article-024': 'firepit-beginner-guide', 'article-005': 'single-burne
            'article-010': 'rainwear-ranking',
            'article-043': 'autumn-camp-clothing-layering-guide',
            'article-42e59288744a55545f896d2d': 'montbell-light-alpine-down-parka-1101606-guide',
+           'article-8f054533b5f8f9b202caeb03': 'montbell-plasma1000-vs-light-alpine-down-comparison',
+           'f8d6310b-ed5b-476c-b493-41db04b908cf': 'tent-setup-tips-spring',
            WINTER_BAG_TARGET: 'winter-sleeping-bag-ranking'}
 PRODUCT_PATCH_FIELDS = {'name', 'brand', 'specs', 'imageUrl', 'affiliateUrl', 'amazonUrl', 'price',
                         'description', 'rating', 'availability', 'updatedAt', 'yahooUrl'}
 EDIT_FIELDS = ('title', 'content', 'excerpt', 'metaDescription', 'faqs', 'tags')
 ANALYSIS_KIND = 'routine_existing_improvement_v1'
+
+
+def montbell_shared_correction_waiting(job, jobs, owner_id):
+    """Both exact 1101606 corrections must be owner-approved before the shared row changes."""
+    targets = {'article-42e59288744a55545f896d2d', 'article-8f054533b5f8f9b202caeb03'}
+    product_id = 'apparel-montbell-1101606'
+    context = job.get('revisionContext') or {}
+    target = (context.get('baseArticle') or {}).get('id')
+    if target not in targets or not any(p['id'] == product_id for p in context.get('productPatches', [])):
+        return False
+    desired = next(p for p in context['candidateProducts'] if p['id'] == product_id)
+    if (desired.get('specs', {}).get('amazonVariant') != 'B0G4QKS7GC'
+            or desired.get('specs', {}).get('amazonSize') != 'S'):
+        return False
+    for other in jobs:
+        other_context = other.get('revisionContext') or {}
+        if (other_context.get('baseArticle') or {}).get('id') not in targets - {target}:
+            continue
+        approval = other.get('approval') or {}
+        publication = other.get('publication') or {}
+        revision = other.get('revision')
+        bundle = other.get('bundle')
+        if (desired not in other_context.get('candidateProducts', []) or not revision
+                or not isinstance(bundle, dict) or fingerprint(bundle) != revision
+                or approval.get('action') != 'approved' or approval.get('user_id') != owner_id
+                or approval.get('revision') != revision):
+            continue
+        if other.get('stage') == 'approved' or (
+            publication.get('verified') is True and publication.get('revision') == revision
+                and (publication.get('readback') or {}).get('fingerprint') == revision):
+            return False
+    return True
 
 
 def _analysis_binding(value, base, products):
