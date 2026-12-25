@@ -259,7 +259,7 @@ class _Source(HTMLParser):
     """Actual main/article markup only: never hydration strings or template data."""
     def __init__(self, html):
         super().__init__(convert_charrefs=True)
-        self.stack, self.hashes, self.titles, self.meta = [], [], [], {}
+        self.stack, self.hashes, self.titles, self.meta, self.article_links = [], [], [], {}, []
         self.title_parts = None
         self.feed(html)
 
@@ -271,6 +271,8 @@ class _Source(HTMLParser):
                 self.hashes.append(attrs.get('data-review-content-sha256'))
             if tag == 'h1' and 'main' in self.stack and 'article' in self.stack:
                 self.title_parts = []
+            if tag == 'a' and 'main' in self.stack and 'article' in self.stack and attrs.get('href'):
+                self.article_links.append(attrs['href'])
             if tag == 'meta' and 'head' in self.stack:
                 key = attrs.get('property') or attrs.get('name')
                 self.meta.setdefault(key, []).append(attrs.get('content'))
@@ -414,6 +416,23 @@ class PostPublicationAudit:
             return _result([_check('public_source', 'unverified', 'public_get_unavailable')])
         add('public_title', source.titles == [title], 'public_title_exact', 'public_title_mismatch')
         add('approved_body', source.hashes == [digest], 'approved_body_hash_exact', 'approved_body_hash_mismatch')
+        from spring_listing import links as spring_links, exact_listing
+        try:
+            spring_offers = spring_links(bundle)
+        except ValueError:
+            return _result([_check('spring_offers', 'failed', 'spring_offer_binding_invalid')])
+        for n, (href, identity) in enumerate(spring_offers.items()):
+            name = 'spring_offers.' + str(n)
+            if source.article_links.count(href) != 1 or not _affiliate_route('rakuten', href, self.env):
+                checks.append(_check(name, 'failed', 'spring_offer_not_bound_in_public_article'))
+                continue
+            try:
+                response = catalog.request(href, {'Accept': 'text/html'}, allowed_domains=RAKUTEN_DOMAINS,
+                                           exact_domains=True)
+                add(name, exact_listing(response, identity), 'spring_retailer_identity_exact',
+                    'spring_retailer_identity_mismatch')
+            except Exception:
+                checks.append(_check(name, 'unverified', 'spring_retailer_get_unavailable'))
         if nonproduct:
             checks.append(_check('commercial_applicability', 'passed',
                                  'nonproduct_commerce_not_applicable_not_measured'))
@@ -567,7 +586,7 @@ class PostPublicationAudit:
                         if primary:
                             observations[-1].update(primaryBinding=public_binding(primary),
                                 primaryResponseSHA256=hashlib.sha256(response['body']).hexdigest())
-                    elif diagram and product.get('id') in ('tent-sp-amenity-dome-2', 'tent-sp-amenity-dome-3'):
+                    elif (diagram or spring_offers) and product.get('id') in ('tent-sp-amenity-dome-2', 'tent-sp-amenity-dome-3'):
                         from catalog import inspect_amenity_purchase
                         primary = inspect_amenity_purchase(
                             product, response['url'], _decode_html(response['body'], kind), channel) if same else None

@@ -466,6 +466,14 @@ async function inspectViewport(browser, origin, input, name, width, result, imag
     result.sponsoredCtaCount[name] = observations.sponsoredCtaCount;
     if (!expectedInternal.every(link => observations.internalLinks.includes(link))) result.failures.push(`${name}: internal link missing`);
     if (!allAnchorsVerified) result.failures.push(`${name}: unapproved anchor present`);
+    const springOffers = (input.bundle.references || []).filter(ref => ref.kind === 'spring-rakuten-inline-v1');
+    if (springOffers.length) {
+      const reading = page.locator('main article #article-reading-content');
+      const visibleLinks = await reading.locator('a[href]').evaluateAll(links => links
+        .filter(a => a.getClientRects().length > 0).map(a => a.getAttribute('href')));
+      if (!springOffers.every(ref => visibleLinks.filter(href => href === ref.url).length === 1))
+        result.failures.push(`${name}: spring retailer listing not visible`);
+    }
     if (isStrictNonproductBundle(input.bundle)) {
       const imageSources = await page.locator('main article img').evaluateAll(images => images.filter(i => i.getClientRects().length && i.complete && i.naturalWidth > 0)
         .map(i => i.currentSrc || i.src));

@@ -394,6 +394,35 @@ export function verifyPublicHTML(html, bundle) {
   }
   const destinations = comparison ? comparison.marker.links.flatMap(link => [link.rakuten, link.amazon]) :
     bundle.products.flatMap(p => [p.affiliateUrl, p.amazonUrl, p.yahooUrl].filter(nonempty));
+  const springOffers = (bundle.references || []).filter(ref => ref.kind === 'spring-rakuten-inline-v1');
+  const springRevision = bundle.article.slug === 'tent-setup-tips-spring'
+    && bundle.article.productIds?.length === 1 && bundle.article.productIds[0] === 'tent-sp-amenity-dome-3';
+  if (springOffers.length || springRevision) {
+    if (bundle.article.id !== 'f8d6310b-ed5b-476c-b493-41db04b908cf' ||
+        !springRevision || springOffers.length !== 2) return false;
+    const products = {
+      'tent-001': ['2000038141','4992826114862','https://item.rakuten.co.jp/toppin/cm-2000038141/'],
+      'tent-003': ['T2-466','4589946133646','https://item.rakuten.co.jp/premoa/4589946133646/'],
+    };
+    if (new Set(springOffers.map(ref => ref.productId)).size !== 2) return false;
+    for (const ref of springOffers) {
+      const expected = products[ref.productId];
+      if (!Array.isArray(expected) || ref.model !== expected[0] ||
+          ref.jan !== expected[1] || ref.finalUrl !== expected[2]) return false;
+      try {
+        const href = new URL(ref.url);
+        if (href.origin !== 'https://hb.afl.rakuten.co.jp' || href.username || href.password || href.hash ||
+            !/^\/ichiba\/[0-9a-f.]+\/$/.test(href.pathname) || [...href.searchParams].length !== 2 ||
+            href.searchParams.get('pc') !== ref.finalUrl || href.searchParams.get('link_type') !== 'text') return false;
+      } catch { return false; }
+    }
+    const document = htmlParser.parse(html);
+    const sections = document.querySelectorAll('main article #article-reading-content');
+    if (sections.length !== 1) return false;
+    const anchors = sections[0].querySelectorAll('a[href]').map(anchor => anchor.getAttribute('href'));
+    if (!springOffers.every(ref => anchors.filter(href => href === ref.url).length === 1)) return false;
+    if (anchors.some(href => merchantOrTrackingUrl(href) && ![...destinations, ...springOffers.map(r => r.url)].includes(href))) return false;
+  }
   return destinations.length > 0 && destinations.every(url => links.includes(url));
 }
 

@@ -234,7 +234,7 @@ def _without_code(text):
     return _code_pattern().sub("", text)
 
 
-def purchase_anchor_issues(content, products):
+def purchase_anchor_issues(content, products, *, article_offers=()):
     """Visible Markdown purchase anchors must equal a selected canonical route.
 
     Source metadata, code and image destinations are not purchase anchors.
@@ -242,6 +242,7 @@ def purchase_anchor_issues(content, products):
     """
     allowed = {p.get(field) for p in products if isinstance(p, dict)
                for field in ('affiliateUrl', 'amazonUrl') if _text(p.get(field))}
+    allowed.update(article_offers)
     visible = _without_code(content)
     destinations = [dest for _, dest in _article_links(visible)]
     # Mask inline destinations (including images) already handled above. GFM
@@ -441,7 +442,13 @@ def inspect_bundle(bundle):
             fail("image", str(error))
     failures.extend(montbell_wear_claim_issues(article, products))
     selected_products = [p for p in products if p.get('id') in (article.get('productIds') or [])]
-    for issue in purchase_anchor_issues(content, selected_products):
+    from spring_listing import links as spring_links
+    try:
+        article_offers = spring_links(bundle)
+    except (ValueError, TypeError, AttributeError):
+        article_offers = {}
+        fail('affiliate', 'spring inline offer proof invalid')
+    for issue in purchase_anchor_issues(content, selected_products, article_offers=article_offers):
         fail('affiliate', issue)
     product_map = {}
     for product in products:

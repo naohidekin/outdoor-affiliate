@@ -53,6 +53,7 @@ _REFERENCE_FIELDS = (
     'excerpt', 'conditions', 'scope', 'field', 'channel', 'model', 'productId',
     'excerptSHA256', 'sha256', 'size', 'contentType', 'verified', 'checkedAt',
     'apparelBinding',
+    'jan', 'finalUrl',
 )
 _PURCHASE_FIELDS = (
     'productId', 'channel', 'status', 'reason', 'url', 'reviewedBy', 'checkedAt',
